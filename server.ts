@@ -18,6 +18,7 @@ import {
 import type { AdminUserRecord } from './server/store.ts';
 import { isSafeUrlOrPath, sanitizePlainText, sanitizeServerHtml } from './server/sanitize.ts';
 import { isValidSlug, slugify } from './src/utils/seoHelpers.ts';
+import { COURSES } from './src/data/manipalData.ts';
 import type { BlogPost, BlogStatus, LeadRecord } from './src/types/cms.ts';
 
 dotenv.config();
@@ -865,6 +866,15 @@ async function startServer() {
       }
     }
 
+    for (const course of COURSES) {
+      urls.push({
+        loc: `${origin}/courses/${course.id}`,
+        lastmod: new Date().toISOString().split('T')[0],
+        priority: '0.85',
+        changefreq: 'weekly',
+      });
+    }
+
     for (const blog of published) {
       const lm = (blog.updatedAt || blog.publishedAt || blog.createdAt).split('T')[0];
       urls.push({
@@ -891,6 +901,7 @@ async function startServer() {
     const txt = [
       'User-agent: *',
       'Allow: /',
+      'Allow: /courses/',
       'Allow: /blogs/',
       'Disallow: /admin/',
       'Disallow: /api/',

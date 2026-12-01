@@ -441,9 +441,9 @@ export function CourseFinderModal({
                       onClose();
                       onSelectCourse(course);
                     }}
-                    className="px-3.5 py-2 text-xs font-semibold bg-white border border-neutral-300 rounded-lg hover:bg-neutral-100"
+                    className="px-3.5 py-2 text-xs font-semibold bg-white border border-neutral-300 rounded-lg hover:bg-neutral-100 whitespace-nowrap"
                   >
-                    Syllabus
+                    View Details
                   </button>
                   <button
                     type="button"

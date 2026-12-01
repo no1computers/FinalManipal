@@ -24,6 +24,7 @@ import {
 } from './components/Modals';
 import { BlogsPage } from './pages/BlogsPage';
 import { BlogPostPage } from './pages/BlogPostPage';
+import { CourseDetailPage } from './pages/CourseDetailPage';
 import { AdminAuthPage } from './pages/admin/AdminAuthPage';
 import { AdminLayout, AdminSection } from './pages/admin/AdminLayout';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
@@ -169,8 +170,15 @@ export default function App() {
       !normalizedPath.startsWith('/blogs/category') &&
       normalizedPath.length > '/blogs/'.length) ||
     (normalizedPath.startsWith('/blog/') && normalizedPath.length > '/blog/'.length);
+  const isCourseDetailRoute =
+    normalizedPath.startsWith('/courses/') && normalizedPath.length > '/courses/'.length;
   const isNotFoundRoute =
-    !isAdminRoute && !isHomeRoute && !isBlogsListRoute && !isBlogCategoryRoute && !isBlogDetailRoute;
+    !isAdminRoute &&
+    !isHomeRoute &&
+    !isBlogsListRoute &&
+    !isBlogCategoryRoute &&
+    !isBlogDetailRoute &&
+    !isCourseDetailRoute;
 
   useEffect(() => {
     if (!isAdminRoute) return;
@@ -235,7 +243,7 @@ export default function App() {
   );
   useDocumentSeo(
     isAdminRoute ? adminSeo : isNotFoundRoute ? notFoundSeo : homeSeo,
-    isHomeRoute || isNotFoundRoute || isAdminRoute
+    (isHomeRoute || isNotFoundRoute || isAdminRoute) && !isCourseDetailRoute
   );
 
   const scrollToSection = (sectionId: string) => {
@@ -249,16 +257,25 @@ export default function App() {
     }
   };
 
+  const openCourseDetail = useCallback(
+    (course: CourseItem) => {
+      setSelectedCourseDetail(null);
+      navigate(`/courses/${course.id}`);
+    },
+    [navigate]
+  );
+
   const handleSelectCategory = (category: 'All Programs' | DegreeCategory, courseId?: string) => {
-    setActiveUniversity('ALL');
-    setActiveCategory(category);
-    scrollToSection('courses');
     if (courseId) {
       const found = COURSES.find((c) => c.id === courseId);
       if (found) {
-        setSelectedCourseDetail(found);
+        openCourseDetail(found);
+        return;
       }
     }
+    setActiveUniversity('ALL');
+    setActiveCategory(category);
+    scrollToSection('courses');
   };
 
   const handleSelectUniversity = (universityId: UniversityId) => {
@@ -283,7 +300,7 @@ export default function App() {
   const handleSelectSpecialization = (spec: SpecializationItem) => {
     const linked = COURSES.find((c) => c.id === spec.linkedCourseId) ?? null;
     if (linked) {
-      setSelectedCourseDetail(linked);
+      openCourseDetail(linked);
     } else {
       handleOpenApply(undefined, spec);
     }
@@ -327,7 +344,7 @@ export default function App() {
             onSearchClick={() => setSearchOpen(true)}
             onSelectCategory={(cat) => handleSelectCategory(cat)}
             onSelectUniversity={handleSelectUniversity}
-            onSelectCourse={(course) => setSelectedCourseDetail(course)}
+            onSelectCourse={openCourseDetail}
             onNavigate={navigate}
           />
           <BlogPostPage
@@ -391,6 +408,9 @@ export default function App() {
       ? normalizedPath.replace('/blogs/', '')
       : normalizedPath.replace('/blog/', '')
     : undefined;
+  const courseDetailSlug = isCourseDetailRoute
+    ? normalizedPath.replace('/courses/', '')
+    : undefined;
 
   return (
     <div className="min-h-screen bg-white text-neutral-900">
@@ -399,11 +419,19 @@ export default function App() {
         onSearchClick={() => setSearchOpen(true)}
         onSelectCategory={(cat) => handleSelectCategory(cat)}
         onSelectUniversity={handleSelectUniversity}
-        onSelectCourse={(course) => setSelectedCourseDetail(course)}
+        onSelectCourse={openCourseDetail}
         onNavigate={navigate}
       />
 
-      {isBlogsListRoute || isBlogCategoryRoute ? (
+      {isCourseDetailRoute && courseDetailSlug ? (
+        <main>
+          <CourseDetailPage
+            courseId={courseDetailSlug}
+            onNavigate={navigate}
+            onOpenApply={(course) => handleOpenApply(course)}
+          />
+        </main>
+      ) : isBlogsListRoute || isBlogCategoryRoute ? (
         <main>
           <BlogsPage
             initialCategorySlug={categorySlug || 'all'}
@@ -462,7 +490,7 @@ export default function App() {
             activeUniversity={activeUniversity}
             onCategoryChange={setActiveCategory}
             onClearUniversity={() => setActiveUniversity('ALL')}
-            onSelectCourse={(course) => setSelectedCourseDetail(course)}
+            onSelectCourse={openCourseDetail}
             onApplyCourse={(course) => handleOpenApply(course)}
           />
 
@@ -531,14 +559,14 @@ export default function App() {
       <CourseFinderModal
         isOpen={quizOpen}
         onClose={() => setQuizOpen(false)}
-        onSelectCourse={(course) => setSelectedCourseDetail(course)}
+        onSelectCourse={openCourseDetail}
         onApplyCourse={(course) => handleOpenApply(course)}
       />
 
       <SearchModal
         isOpen={searchOpen}
         onClose={() => setSearchOpen(false)}
-        onSelectCourse={(course) => setSelectedCourseDetail(course)}
+        onSelectCourse={openCourseDetail}
         onSelectSpecialization={handleSelectSpecialization}
         onSelectBlog={(slug) => navigate(`/blogs/${slug}/`)}
         liveBlogs={publishedBlogs}
