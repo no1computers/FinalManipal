@@ -1,0 +1,558 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Navbar } from './components/Navbar';
+import { HeroSection } from './components/HeroSection';
+import { RankingsSection } from './components/RankingsSection';
+import { CoursesSection } from './components/CoursesSection';
+import { SpecializationsSection } from './components/SpecializationsSection';
+import { UniversitiesSection } from './components/UniversitiesSection';
+import { CourseFinderBanner } from './components/CourseFinderBanner';
+import { ImpactAndAdvantagesSection } from './components/ImpactAndAdvantagesSection';
+import { SampleCertificateSection } from './components/SampleCertificateSection';
+import { PlacementSection } from './components/PlacementSection';
+import { ImmersionsAndHighlightsSection } from './components/ImmersionsAndHighlightsSection';
+import { AdmissionProcessSection } from './components/AdmissionProcessSection';
+import { FaqAndBlogsSection } from './components/FaqAndBlogsSection';
+import { CounsellorAndFooter } from './components/CounsellorAndFooter';
+import { FloatingChatWidgets } from './components/FloatingChatWidgets';
+import {
+  ApplicationModal,
+  CourseDetailModal,
+  CourseFinderModal,
+  ImmersionModal,
+  PlacementModal,
+  SearchModal,
+} from './components/Modals';
+import { BlogsPage } from './pages/BlogsPage';
+import { BlogPostPage } from './pages/BlogPostPage';
+import { AdminAuthPage } from './pages/admin/AdminAuthPage';
+import { AdminLayout, AdminSection } from './pages/admin/AdminLayout';
+import { AdminDashboard } from './pages/admin/AdminDashboard';
+import { AdminBlogsList } from './pages/admin/AdminBlogsList';
+import { AdminBlogEditor } from './pages/admin/AdminBlogEditor';
+import { AdminCategories } from './pages/admin/AdminCategories';
+import { AdminAuthors } from './pages/admin/AdminAuthors';
+import { AdminMediaLibrary } from './pages/admin/AdminMediaLibrary';
+import { AdminLeads } from './pages/admin/AdminLeads';
+import { AdminSettings } from './pages/admin/AdminSettings';
+import { authApi, publicCmsApi, setInMemoryAuthToken } from './services/cmsApi';
+import { useDocumentSeo } from './hooks/useDocumentSeo';
+import type { AdminUserPublic, BlogPost, LeadSourceType } from './types/cms';
+import {
+  BLOGS,
+  COURSES,
+  CourseItem,
+  DegreeCategory,
+  FAQS,
+  ImmersionMoment,
+  SPECIALIZATIONS,
+  SpecializationItem,
+  UniversityId,
+} from './data/manipalData';
+
+function fallbackStaticBlogsToCms(): BlogPost[] {
+  return BLOGS.map((b) => ({
+    id: b.id,
+    websiteId: 'manipal',
+    title: b.title,
+    slug: b.id,
+    excerpt: b.excerpt,
+    contentHtml: b.paragraphs.map((p) => `<p>${p}</p>`).join(''),
+    status: 'published',
+    categoryId: 'cat-general',
+    categoryName: b.category,
+    categorySlug: 'general',
+    tags: [],
+    authorId: 'auth-editorial',
+    authorName: b.author,
+    authorRole: 'Editorial Desk',
+    authorBio: '',
+    featuredImage: b.image,
+    featuredImageAlt: b.title,
+    featuredImageTitle: b.title,
+    metaTitle: b.title,
+    metaDescription: b.excerpt,
+    focusKeyword: '',
+    canonicalUrl: '',
+    robots: 'index,follow',
+    ogTitle: b.title,
+    ogDescription: b.excerpt,
+    ogImage: b.image,
+    faqs: [],
+    ctaEnabled: true,
+    ctaHeading: 'Advance Your Career with Online Manipal',
+    ctaDescription: 'Explore UGC-entitled Online Degrees from MAHE, MUJ & SMU.',
+    ctaButtonText: 'Apply Now',
+    inlineFormEnabled: true,
+    publishedAt: null,
+    scheduledAt: null,
+    createdAt: '',
+    updatedAt: '',
+  }));
+}
+
+export default function App() {
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+
+  const [activeCategory, setActiveCategory] = useState<'All Programs' | DegreeCategory>('All Programs');
+  const [activeUniversity, setActiveUniversity] = useState<UniversityId | 'ALL'>('ALL');
+
+  const [applyModalOpen, setApplyModalOpen] = useState(false);
+  const [applyPreselectCourse, setApplyPreselectCourse] = useState<CourseItem | null>(null);
+  const [applyPreselectSpec, setApplyPreselectSpec] = useState<SpecializationItem | null>(null);
+  const [applySourceType, setApplySourceType] = useState<LeadSourceType>('website');
+  const [applyBlogTitle, setApplyBlogTitle] = useState<string | undefined>(undefined);
+  const [applyBlogSlug, setApplyBlogSlug] = useState<string | undefined>(undefined);
+  const hasShownApplyPopupRef = useRef(false);
+
+  const [selectedCourseDetail, setSelectedCourseDetail] = useState<CourseItem | null>(null);
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [selectedImmersion, setSelectedImmersion] = useState<ImmersionMoment | null>(null);
+  const [placementModalOpen, setPlacementModalOpen] = useState(false);
+
+  const [publishedBlogs, setPublishedBlogs] = useState<BlogPost[]>(fallbackStaticBlogsToCms);
+
+  // Admin auth session state
+  const [authChecked, setAuthChecked] = useState(false);
+  const [hasAdmin, setHasAdmin] = useState(true);
+  const [adminUser, setAdminUser] = useState<AdminUserPublic | null>(null);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPath(window.location.pathname);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigate = useCallback((target: string) => {
+    const [rawPath, hashPart] = target.split('#');
+    const cleanPath = rawPath || '/';
+    if (window.location.pathname !== cleanPath) {
+      window.history.pushState({}, '', cleanPath + (hashPart ? `#${hashPart}` : ''));
+      setCurrentPath(cleanPath);
+    }
+    if (hashPart) {
+      window.setTimeout(() => {
+        const el = document.getElementById(hashPart);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  const refreshPublishedBlogs = useCallback(() => {
+    publicCmsApi
+      .getBlogs({ limit: 12 })
+      .then((res) => {
+        if (res.blogs.length > 0) {
+          setPublishedBlogs(res.blogs);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshPublishedBlogs();
+  }, [refreshPublishedBlogs, currentPath]);
+
+  const normalizedPath = currentPath.replace(/\/+$/, '') || '/';
+  const isAdminRoute = normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
+  const isHomeRoute = normalizedPath === '/';
+  const isBlogsListRoute = normalizedPath === '/blogs';
+  const isBlogCategoryRoute = normalizedPath.startsWith('/blogs/category/') && normalizedPath.length > '/blogs/category/'.length;
+  const isBlogDetailRoute =
+    (normalizedPath.startsWith('/blogs/') &&
+      !normalizedPath.startsWith('/blogs/category') &&
+      normalizedPath.length > '/blogs/'.length) ||
+    (normalizedPath.startsWith('/blog/') && normalizedPath.length > '/blog/'.length);
+  const isNotFoundRoute =
+    !isAdminRoute && !isHomeRoute && !isBlogsListRoute && !isBlogCategoryRoute && !isBlogDetailRoute;
+
+  useEffect(() => {
+    if (!isAdminRoute) return;
+    setAuthChecked(false);
+    Promise.all([
+      authApi.status(),
+      authApi.me().catch(() => null),
+    ])
+      .then(([statusRes, meRes]) => {
+        setHasAdmin(statusRes.hasAdmin);
+        setAdminUser(meRes ? meRes.user : null);
+      })
+      .finally(() => setAuthChecked(true));
+  }, [isAdminRoute]);
+
+  // 30-second auto-open Apply Now popup on public pages (never inside /admin/ or 404)
+  useEffect(() => {
+    if (isAdminRoute || isNotFoundRoute) return;
+    const timer = window.setTimeout(() => {
+      if (!hasShownApplyPopupRef.current) {
+        hasShownApplyPopupRef.current = true;
+        setApplyPreselectCourse(null);
+        setApplyPreselectSpec(null);
+        setApplySourceType(normalizedPath.startsWith('/blogs') ? 'blog' : 'website');
+        setApplyBlogTitle(undefined);
+        setApplyBlogSlug(undefined);
+        setApplyModalOpen(true);
+      }
+    }, 30000);
+
+    return () => window.clearTimeout(timer);
+  }, [isAdminRoute, isNotFoundRoute, normalizedPath]);
+
+  // Route-scoped SEO metadata (BlogsPage & BlogPostPage manage their own SEO when mounted)
+  const homeSeo = useMemo(
+    () => ({
+      title: 'Online Manipal — UGC-Entitled Online Degrees & Courses',
+      description:
+        'Explore UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and executive certifications from Manipal universities (MAHE, MUJ, SMU).',
+      robots: 'index,follow',
+      ogType: 'website' as const,
+    }),
+    []
+  );
+  const notFoundSeo = useMemo(
+    () => ({
+      title: 'Page Not Found — Online Manipal',
+      description: 'The requested Online Manipal page could not be found.',
+      robots: 'noindex,nofollow',
+      ogType: 'website' as const,
+    }),
+    []
+  );
+  const adminSeo = useMemo(
+    () => ({
+      title: 'Online Manipal CMS — Editorial & Leads Admin',
+      description: 'Protected Online Manipal CMS administration dashboard.',
+      robots: 'noindex,nofollow',
+      ogType: 'website' as const,
+    }),
+    []
+  );
+  useDocumentSeo(
+    isAdminRoute ? adminSeo : isNotFoundRoute ? notFoundSeo : homeSeo,
+    isHomeRoute || isNotFoundRoute || isAdminRoute
+  );
+
+  const scrollToSection = (sectionId: string) => {
+    if (normalizedPath !== '/') {
+      navigate(`/#${sectionId}`);
+      return;
+    }
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleSelectCategory = (category: 'All Programs' | DegreeCategory, courseId?: string) => {
+    setActiveUniversity('ALL');
+    setActiveCategory(category);
+    scrollToSection('courses');
+    if (courseId) {
+      const found = COURSES.find((c) => c.id === courseId);
+      if (found) {
+        setSelectedCourseDetail(found);
+      }
+    }
+  };
+
+  const handleSelectUniversity = (universityId: UniversityId) => {
+    setActiveUniversity(universityId);
+    scrollToSection('courses');
+  };
+
+  const handleOpenApply = (
+    course?: CourseItem,
+    spec?: SpecializationItem,
+    blogContext?: { title: string; slug: string }
+  ) => {
+    hasShownApplyPopupRef.current = true;
+    setApplyPreselectCourse(course ?? null);
+    setApplyPreselectSpec(spec ?? null);
+    setApplySourceType(blogContext ? 'blog' : normalizedPath.startsWith('/blogs') ? 'blog' : 'website');
+    setApplyBlogTitle(blogContext?.title);
+    setApplyBlogSlug(blogContext?.slug);
+    setApplyModalOpen(true);
+  };
+
+  const handleSelectSpecialization = (spec: SpecializationItem) => {
+    const linked = COURSES.find((c) => c.id === spec.linkedCourseId) ?? null;
+    if (linked) {
+      setSelectedCourseDetail(linked);
+    } else {
+      handleOpenApply(undefined, spec);
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // ADMIN PANEL ROUTES (/admin/*)
+  // --------------------------------------------------------------------------
+  if (isAdminRoute) {
+    if (!authChecked) {
+      return (
+        <div className="min-h-screen bg-neutral-100 flex items-center justify-center text-sm text-neutral-600">
+          Verifying Online Manipal CMS session...
+        </div>
+      );
+    }
+
+    if (!adminUser) {
+      return (
+        <AdminAuthPage
+          hasAdmin={hasAdmin}
+          onAuthenticated={(u) => {
+            setAdminUser(u);
+            setHasAdmin(true);
+            if (normalizedPath === '/admin/login') {
+              navigate('/admin/');
+            }
+          }}
+          onNavigateHome={() => navigate('/')}
+        />
+      );
+    }
+
+    // Admin Article Preview route (/admin/preview/:id)
+    if (normalizedPath.startsWith('/admin/preview/')) {
+      const previewId = normalizedPath.replace('/admin/preview/', '');
+      return (
+        <div className="min-h-screen bg-white text-neutral-900">
+          <Navbar
+            onApplyClick={() => handleOpenApply()}
+            onSearchClick={() => setSearchOpen(true)}
+            onSelectCategory={(cat) => handleSelectCategory(cat)}
+            onSelectUniversity={handleSelectUniversity}
+            onSelectCourse={(course) => setSelectedCourseDetail(course)}
+            onNavigate={navigate}
+          />
+          <BlogPostPage
+            previewId={previewId}
+            onNavigate={navigate}
+            onOpenApplyWithBlog={(title, slug) =>
+              handleOpenApply(undefined, undefined, { title, slug })
+            }
+          />
+        </div>
+      );
+    }
+
+    let activeSection: AdminSection = 'dashboard';
+    let editBlogId: string | undefined;
+
+    if (normalizedPath === '/admin/blogs') activeSection = 'blogs';
+    else if (normalizedPath === '/admin/blog-editor') activeSection = 'editor';
+    else if (normalizedPath.startsWith('/admin/blog-editor/')) {
+      activeSection = 'editor';
+      editBlogId = normalizedPath.replace('/admin/blog-editor/', '');
+    } else if (normalizedPath === '/admin/categories') activeSection = 'categories';
+    else if (normalizedPath === '/admin/authors') activeSection = 'authors';
+    else if (normalizedPath === '/admin/media') activeSection = 'media';
+    else if (normalizedPath === '/admin/leads') activeSection = 'leads';
+    else if (normalizedPath === '/admin/settings') activeSection = 'settings';
+
+    const handleLogout = async () => {
+      await authApi.logout().catch(() => {});
+      setInMemoryAuthToken(null);
+      setAdminUser(null);
+      navigate('/admin/login');
+    };
+
+    return (
+      <AdminLayout
+        user={adminUser}
+        activeSection={activeSection}
+        onNavigate={navigate}
+        onLogout={handleLogout}
+      >
+        {activeSection === 'dashboard' && <AdminDashboard onNavigate={navigate} />}
+        {activeSection === 'blogs' && <AdminBlogsList onNavigate={navigate} />}
+        {activeSection === 'editor' && (
+          <AdminBlogEditor key={editBlogId || 'new-blog'} blogId={editBlogId} onNavigate={navigate} />
+        )}
+        {activeSection === 'categories' && <AdminCategories />}
+        {activeSection === 'authors' && <AdminAuthors />}
+        {activeSection === 'media' && <AdminMediaLibrary />}
+        {activeSection === 'leads' && <AdminLeads />}
+        {activeSection === 'settings' && <AdminSettings currentUser={adminUser} />}
+      </AdminLayout>
+    );
+  }
+
+  const categorySlug = isBlogCategoryRoute
+    ? normalizedPath.replace('/blogs/category/', '')
+    : undefined;
+  const blogSlug = isBlogDetailRoute
+    ? normalizedPath.startsWith('/blogs/')
+      ? normalizedPath.replace('/blogs/', '')
+      : normalizedPath.replace('/blog/', '')
+    : undefined;
+
+  return (
+    <div className="min-h-screen bg-white text-neutral-900">
+      <Navbar
+        onApplyClick={() => handleOpenApply()}
+        onSearchClick={() => setSearchOpen(true)}
+        onSelectCategory={(cat) => handleSelectCategory(cat)}
+        onSelectUniversity={handleSelectUniversity}
+        onSelectCourse={(course) => setSelectedCourseDetail(course)}
+        onNavigate={navigate}
+      />
+
+      {isBlogsListRoute || isBlogCategoryRoute ? (
+        <main>
+          <BlogsPage
+            initialCategorySlug={categorySlug || 'all'}
+            onNavigate={navigate}
+            onOpenApply={() => handleOpenApply()}
+          />
+        </main>
+      ) : isBlogDetailRoute && blogSlug ? (
+        <main>
+          <BlogPostPage
+            slug={blogSlug}
+            onNavigate={navigate}
+            onOpenApplyWithBlog={(title, slug) =>
+              handleOpenApply(undefined, undefined, { title, slug })
+            }
+          />
+        </main>
+      ) : isNotFoundRoute ? (
+        <main className="pt-36 pb-24 px-4 text-center max-w-xl mx-auto">
+          <p className="text-xs font-semibold uppercase tracking-widest text-[#D95212]">404 Error</p>
+          <h1 className="mt-2 font-serif font-semibold text-3xl sm:text-4xl text-neutral-950">
+            Page Not Found
+          </h1>
+          <p className="mt-3 text-sm sm:text-base text-neutral-600">
+            The page you requested does not exist or may have moved. Explore our UGC-entitled online degrees or read our latest career guides.
+          </p>
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="px-6 py-2.5 bg-[#F26522] hover:bg-[#D95212] text-white text-sm font-semibold rounded-full transition-colors"
+            >
+              Back to Homepage
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/blogs/')}
+              className="px-6 py-2.5 bg-white border border-neutral-300 hover:bg-neutral-50 text-neutral-900 text-sm font-semibold rounded-full transition-colors"
+            >
+              Visit Knowledge Hub
+            </button>
+          </div>
+        </main>
+      ) : (
+        <main>
+          <HeroSection
+            onApplyClick={() => handleOpenApply()}
+            onExploreCategory={handleSelectCategory}
+          />
+
+          <RankingsSection />
+
+          <CoursesSection
+            courses={COURSES}
+            activeCategory={activeCategory}
+            activeUniversity={activeUniversity}
+            onCategoryChange={setActiveCategory}
+            onClearUniversity={() => setActiveUniversity('ALL')}
+            onSelectCourse={(course) => setSelectedCourseDetail(course)}
+            onApplyCourse={(course) => handleOpenApply(course)}
+          />
+
+          <SpecializationsSection
+            specializations={SPECIALIZATIONS}
+            onSelectSpecialization={handleSelectSpecialization}
+          />
+
+          <UniversitiesSection onSelectUniversity={handleSelectUniversity} />
+
+          <CourseFinderBanner onOpenQuiz={() => setQuizOpen(true)} />
+
+          <ImpactAndAdvantagesSection />
+
+          <SampleCertificateSection onApplyClick={() => handleOpenApply()} />
+
+          <PlacementSection onLearnMore={() => setPlacementModalOpen(true)} />
+
+          <ImmersionsAndHighlightsSection
+            onSelectImmersion={(moment) => setSelectedImmersion(moment)}
+          />
+
+          <AdmissionProcessSection />
+
+          <FaqAndBlogsSection
+            faqs={FAQS}
+            blogs={publishedBlogs}
+            onSelectBlogSlug={(slug) => navigate(`/blogs/${slug}/`)}
+            onViewAllBlogs={() => navigate('/blogs/')}
+          />
+        </main>
+      )}
+
+      <CounsellorAndFooter
+        onApplyClick={() => handleOpenApply()}
+        onSelectCategory={(cat) => handleSelectCategory(cat)}
+        onSelectUniversity={handleSelectUniversity}
+        onScrollTo={scrollToSection}
+        onOpenPlacement={() => setPlacementModalOpen(true)}
+        onNavigate={navigate}
+        leadSourceType={normalizedPath.startsWith('/blogs') ? 'blog' : 'website'}
+        leadSourcePage={normalizedPath === '/' ? '/#help-center' : currentPath}
+        leadSourceBlogSlug={blogSlug}
+      />
+
+      {/* Interactive Overlays */}
+      <ApplicationModal
+        isOpen={applyModalOpen}
+        preselectedCourse={applyPreselectCourse}
+        preselectedSpecialization={applyPreselectSpec}
+        sourceType={applySourceType}
+        sourceBlogTitle={applyBlogTitle}
+        sourceBlogSlug={applyBlogSlug}
+        onClose={() => setApplyModalOpen(false)}
+      />
+
+      <CourseDetailModal
+        course={selectedCourseDetail}
+        onClose={() => setSelectedCourseDetail(null)}
+        onApply={(course) => {
+          setSelectedCourseDetail(null);
+          handleOpenApply(course);
+        }}
+      />
+
+      <CourseFinderModal
+        isOpen={quizOpen}
+        onClose={() => setQuizOpen(false)}
+        onSelectCourse={(course) => setSelectedCourseDetail(course)}
+        onApplyCourse={(course) => handleOpenApply(course)}
+      />
+
+      <SearchModal
+        isOpen={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onSelectCourse={(course) => setSelectedCourseDetail(course)}
+        onSelectSpecialization={handleSelectSpecialization}
+        onSelectBlog={(slug) => navigate(`/blogs/${slug}/`)}
+        liveBlogs={publishedBlogs}
+      />
+
+      <ImmersionModal moment={selectedImmersion} onClose={() => setSelectedImmersion(null)} />
+
+      <PlacementModal
+        isOpen={placementModalOpen}
+        onClose={() => setPlacementModalOpen(false)}
+        onApplyClick={() => handleOpenApply()}
+      />
+
+      <FloatingChatWidgets />
+    </div>
+  );
+}
