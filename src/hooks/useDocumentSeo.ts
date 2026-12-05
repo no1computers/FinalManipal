@@ -28,14 +28,18 @@ export function useDocumentSeo(config: SeoMetaConfig, enabled = true) {
     document.title = config.title;
     upsertMeta('name', 'description', config.description);
     upsertMeta('name', 'robots', config.robots || 'index,follow');
+    upsertMeta('property', 'og:site_name', 'Online Manipal');
     upsertMeta('property', 'og:title', config.ogTitle || config.title);
     upsertMeta('property', 'og:description', config.ogDescription || config.description);
     upsertMeta('property', 'og:type', config.ogType || 'website');
+    upsertMeta('name', 'twitter:title', config.ogTitle || config.title);
+    upsertMeta('name', 'twitter:description', config.ogDescription || config.description);
     if (config.ogImage) {
       const absImage = config.ogImage.startsWith('http')
         ? config.ogImage
         : `${window.location.origin}${config.ogImage.startsWith('/') ? '' : '/'}${config.ogImage}`;
       upsertMeta('property', 'og:image', absImage);
+      upsertMeta('name', 'twitter:image', absImage);
     }
 
     const canonicalHref = config.canonical || `${window.location.origin}${window.location.pathname}`;

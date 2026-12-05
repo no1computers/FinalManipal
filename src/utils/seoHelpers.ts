@@ -227,7 +227,7 @@ export interface BlogContentSegment {
 
 export function splitBlogContentSegments(html: string): BlogContentSegment[] {
   if (!html) return [];
-  const tokenRegex = /(<div[^>]*data-cms-block=["'](apply-cta|lead-form)["'][^>]*><\/div>)/gi;
+  const tokenRegex = /(<div\b[^>]*data-cms-block=["'](apply-cta|lead-form)["'][^>]*>(?:\s|<br\s*\/?>)*<\/div>)/gi;
   const parts = html.split(tokenRegex);
   const segments: BlogContentSegment[] = [];
 

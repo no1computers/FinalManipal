@@ -11,7 +11,7 @@ export function AdminLeads() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
-  const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadLeads = () => {
     setLoading(true);
@@ -42,10 +42,13 @@ export function AdminLeads() {
     if (!id) return;
     try {
       await adminCmsApi.updateLeadStatus(id, nextStatus);
-      setMessage('Lead status updated in Supabase.');
+      setNotice({ type: 'ok', text: 'Lead status updated in Supabase.' });
       loadLeads();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Unable to update lead status.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to update lead status.',
+      });
     }
   };
 
@@ -61,7 +64,10 @@ export function AdminLeads() {
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'CSV export failed.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'CSV export failed.',
+      });
     }
   };
 
@@ -94,9 +100,18 @@ export function AdminLeads() {
         </div>
       </div>
 
-      {message && (
-        <div className="bg-orange-50 border border-orange-200 text-neutral-900 px-4 py-2.5 rounded-xl text-xs font-medium">
-          {message}
+      {notice && (
+        <div
+          className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="underline ml-4">
+            Dismiss
+          </button>
         </div>
       )}
 

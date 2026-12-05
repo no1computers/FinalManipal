@@ -93,7 +93,7 @@ export interface FaqItem {
 }
 
 export const IMAGES = {
-  heroPortrait: '/src/assets/images/hero_student_cutout.png',
+  heroPortrait: '/src/assets/images/hero_student_cutout.webp',
   mbaPresentation: '/src/assets/images/course_mba_presentation_1795718034240.jpg',
   mcaCoding: '/src/assets/images/course_mca_coding_1795718034139.jpg',
   bbaCollaboration: '/src/assets/images/course_bba_collaboration_1795718034148.jpg',

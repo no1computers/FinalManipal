@@ -98,10 +98,11 @@ export function CourseDetailPage({
     return {
       title: `${course.shortTag} — ${course.title} (${course.universityId}) | Online Manipal`,
       description: `${course.overview} Duration: ${course.duration}. Fee: ${course.feeInr}. ${course.accreditation}. Apply online now.`,
-      canonicalUrl: `${origin}/courses/${course.id}`,
+      canonical: `${origin}/courses/${course.id}`,
       robots: 'index,follow',
+      ogImage: course.image,
       ogType: 'website' as const,
-      structuredData: [
+      jsonLd: [
         {
           '@context': 'https://schema.org',
           '@type': 'Course',
@@ -548,6 +549,8 @@ export function CourseDetailPage({
               src="/assets/certificate/sample_certificate.png"
               alt={`Sample ${course.title} degree certificate from ${course.universityName}`}
               referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
               className="w-full max-w-[400px] h-auto block shadow-[0_14px_34px_rgba(0,0,0,0.25)]"
             />
           </div>

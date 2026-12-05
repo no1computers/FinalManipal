@@ -37,6 +37,10 @@ export function HeroSection({ onApplyClick, onExploreCategory }: HeroSectionProp
             <img
               src="/assets/aistudio/image_6a0c8dfa.png"
               alt="UGC-Entitled emblem"
+              width={28}
+              height={28}
+              loading="eager"
+              decoding="async"
               className="w-7 h-7 object-contain mix-blend-multiply shrink-0"
             />
             <span>UGC-Entitled</span>
@@ -154,6 +158,8 @@ export function HeroSection({ onApplyClick, onExploreCategory }: HeroSectionProp
               src={IMAGES.heroPortrait}
               alt="Online Manipal graduate professional in blue blazer"
               fallbackTitle="Online Manipal Learner"
+              loading="eager"
+              fetchPriority="high"
               className="w-full h-full object-cover object-[50%_20%] scale-[1.08] origin-[50%_18%]"
             />
           </div>
@@ -166,6 +172,8 @@ export function HeroSection({ onApplyClick, onExploreCategory }: HeroSectionProp
               src={IMAGES.heroPortrait}
               alt="Online Manipal graduate professional in blue blazer"
               fallbackTitle="Online Manipal Learner"
+              loading="eager"
+              fetchPriority="high"
               className="w-full h-full object-cover object-[50%_14%] scale-[1.06] origin-[50%_14%]"
             />
           </div>

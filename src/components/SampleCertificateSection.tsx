@@ -13,6 +13,8 @@ export function SampleCertificateSection({ onApplyClick }: SampleCertificateSect
               src="/assets/certificate/sample_certificate.png"
               alt="Sample Certificate of Online Manipal"
               referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
               className="w-full max-w-[440px] h-auto block shadow-[0_14px_34px_rgba(0,0,0,0.22)]"
             />
           </div>

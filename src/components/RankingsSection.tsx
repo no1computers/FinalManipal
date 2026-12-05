@@ -162,6 +162,8 @@ export function RankingsSection() {
                 <img
                   src={card.imageSrc}
                   alt={card.imageAlt}
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-contain"
                 />
               </div>

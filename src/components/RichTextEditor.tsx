@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignJustify,
   AlignLeft,
   AlignRight,
+  ArrowDown,
+  ArrowUp,
   Bold,
   Code2,
   Eye,
@@ -56,32 +58,51 @@ interface RichTextEditorProps {
 type ActiveMenuKey = 'file' | 'edit' | 'view' | 'insert' | 'format' | 'tools' | 'table' | null;
 
 interface EditableHtmlChunkProps {
+  chunkIndex: number;
   html: string;
+  syncNonce: number;
   minHeightClass: string;
   placeholder?: string;
-  onFocusChunk: (el: HTMLDivElement) => void;
-  onSelectionSnapshot: (el: HTMLDivElement) => void;
+  registerChunkEl: (idx: number, el: HTMLDivElement | null) => void;
+  onFocusChunk: (el: HTMLDivElement, idx: number) => void;
+  onSelectionSnapshot: (el: HTMLDivElement, idx: number) => void;
   onChangeHtml: (nextHtml: string) => void;
 }
 
 function EditableHtmlChunk({
+  chunkIndex,
   html,
+  syncNonce,
   minHeightClass,
   placeholder,
+  registerChunkEl,
   onFocusChunk,
   onSelectionSnapshot,
   onChangeHtml,
 }: EditableHtmlChunkProps) {
   const chunkRef = useRef<HTMLDivElement>(null);
+  const lastEmittedHtmlRef = useRef<string | null>(null);
+  const lastAppliedSyncNonceRef = useRef<number>(-1);
+
+  useEffect(() => {
+    const el = chunkRef.current;
+    registerChunkEl(chunkIndex, el);
+    return () => registerChunkEl(chunkIndex, null);
+  }, [chunkIndex, registerChunkEl]);
 
   useEffect(() => {
     const el = chunkRef.current;
     if (!el) return;
     const sanitized = sanitizeBlogHtml(html);
-    if (document.activeElement !== el && el.innerHTML !== sanitized) {
-      el.innerHTML = sanitized;
+    const forceSync = lastAppliedSyncNonceRef.current !== syncNonce;
+    if (forceSync || (sanitized !== lastEmittedHtmlRef.current && document.activeElement !== el)) {
+      if (el.innerHTML !== sanitized) {
+        el.innerHTML = sanitized;
+      }
+      lastEmittedHtmlRef.current = sanitized;
+      lastAppliedSyncNonceRef.current = syncNonce;
     }
-  }, [html]);
+  }, [html, syncNonce]);
 
   return (
     <div
@@ -90,13 +111,15 @@ function EditableHtmlChunk({
       suppressContentEditableWarning
       data-placeholder={placeholder}
       onFocus={(e) => {
-        onFocusChunk(e.currentTarget);
-        onSelectionSnapshot(e.currentTarget);
+        onFocusChunk(e.currentTarget, chunkIndex);
+        onSelectionSnapshot(e.currentTarget, chunkIndex);
       }}
-      onMouseUp={(e) => onSelectionSnapshot(e.currentTarget)}
-      onKeyUp={(e) => onSelectionSnapshot(e.currentTarget)}
+      onMouseUp={(e) => onSelectionSnapshot(e.currentTarget, chunkIndex)}
+      onKeyUp={(e) => onSelectionSnapshot(e.currentTarget, chunkIndex)}
       onInput={(e) => {
-        onChangeHtml(sanitizeBlogHtml(e.currentTarget.innerHTML));
+        const cleaned = sanitizeBlogHtml(e.currentTarget.innerHTML);
+        lastEmittedHtmlRef.current = cleaned;
+        onChangeHtml(cleaned);
       }}
       className={`${minHeightClass} px-5 py-4 text-[15px] text-slate-800 leading-relaxed focus:outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400
         [&_h2]:font-serif [&_h2]:text-2xl [&_h2]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2
@@ -120,6 +143,84 @@ function serializeSegments(segments: BlogContentSegment[]): string {
     .join('');
 }
 
+function isEmptyContainerNode(node: ChildNode | null): boolean {
+  if (!node) return true;
+  if (node.nodeType === Node.TEXT_NODE) {
+    return !(node.textContent || '').replace(/\u00a0/g, ' ').trim();
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return true;
+  const el = node as HTMLElement;
+  if (el.querySelector('img, table, hr, div[data-cms-block]')) return false;
+  if (el.tagName === 'IMG' || el.tagName === 'HR' || el.tagName === 'TABLE') return false;
+  const txt = (el.textContent || '').replace(/\u00a0/g, ' ').trim();
+  return txt.length === 0;
+}
+
+function trimEdgeEmptyShells(container: HTMLElement, side: 'trailing' | 'leading'): void {
+  while (side === 'trailing' && container.lastChild && isEmptyContainerNode(container.lastChild)) {
+    container.removeChild(container.lastChild);
+  }
+  while (side === 'leading' && container.firstChild && isEmptyContainerNode(container.firstChild)) {
+    container.removeChild(container.firstChild);
+  }
+}
+
+function splitChunkHtmlAtRange(
+  chunkEl: HTMLDivElement,
+  range: Range
+): { beforeHtml: string; afterHtml: string } {
+  const beforeRange = document.createRange();
+  beforeRange.setStart(chunkEl, 0);
+  beforeRange.setEnd(range.startContainer, range.startOffset);
+
+  const afterRange = document.createRange();
+  afterRange.setStart(range.endContainer, range.endOffset);
+  afterRange.setEnd(chunkEl, chunkEl.childNodes.length);
+
+  const beforeDiv = document.createElement('div');
+  beforeDiv.appendChild(beforeRange.cloneContents());
+  trimEdgeEmptyShells(beforeDiv, 'trailing');
+
+  const afterDiv = document.createElement('div');
+  afterDiv.appendChild(afterRange.cloneContents());
+  trimEdgeEmptyShells(afterDiv, 'leading');
+
+  return {
+    beforeHtml: sanitizeBlogHtml(beforeDiv.innerHTML),
+    afterHtml: sanitizeBlogHtml(afterDiv.innerHTML),
+  };
+}
+
+function findEnclosingAnchor(node: Node | null, root: HTMLElement): HTMLAnchorElement | null {
+  let curr: Node | null = node;
+  while (curr && curr !== root) {
+    if (curr.nodeType === Node.ELEMENT_NODE && (curr as HTMLElement).tagName === 'A') {
+      return curr as HTMLAnchorElement;
+    }
+    curr = curr.parentNode;
+  }
+  return null;
+}
+
+function parseTopLevelNodes(html: string): ChildNode[] {
+  const wrap = document.createElement('div');
+  wrap.innerHTML = sanitizeBlogHtml(html);
+  return Array.from(wrap.childNodes).filter((n) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      return Boolean((n.textContent || '').trim());
+    }
+    return true;
+  });
+}
+
+function nodesToHtml(nodes: ChildNode[]): string {
+  const wrap = document.createElement('div');
+  for (const n of nodes) {
+    wrap.appendChild(n);
+  }
+  return sanitizeBlogHtml(wrap.innerHTML);
+}
+
 export function RichTextEditor({
   value,
   onChange,
@@ -129,25 +230,92 @@ export function RichTextEditor({
   sourceBlogSlug,
   onLeadFormCreated,
 }: RichTextEditorProps) {
+  const chunkElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const activeChunkElRef = useRef<HTMLDivElement | null>(null);
   const activeChunkIdxRef = useRef<number>(0);
   const savedRangeRef = useRef<Range | null>(null);
+  const toolbarContainerRef = useRef<HTMLDivElement>(null);
 
+  // Link modal/popover snapshot refs (preserved while typing inside URL input)
+  const linkRangeSnapshotRef = useRef<Range | null>(null);
+  const linkChunkIdxSnapshotRef = useRef<number>(0);
+  const linkAnchorSnapshotRef = useRef<HTMLAnchorElement | null>(null);
+  const linkSelectedTextSnapshotRef = useRef<string>('');
+  const linkUrlInputRef = useRef<HTMLInputElement>(null);
+
+  // Block insertion snapshot refs (preserved while Lead Capture modal or Media Picker is open)
+  const insertRangeSnapshotRef = useRef<Range | null>(null);
+  const insertChunkIdxSnapshotRef = useRef<number>(0);
+  const insertHasCursorRef = useRef<boolean>(false);
+
+  // Undo/redo stack for programmatic edits + typing
+  const undoStackRef = useRef<string[]>([]);
+  const redoStackRef = useRef<string[]>([]);
+  const lastRecordedValueRef = useRef<string>(value);
+
+  const [syncNonce, setSyncNonce] = useState(0);
   const [mode, setMode] = useState<'visual' | 'html' | 'preview'>('visual');
   const [fullscreen, setFullscreen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<ActiveMenuKey>(null);
   const [blockFormat, setBlockFormat] = useState('p');
+
+  // Hyperlink popover state
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('https://');
+  const [linkTextInput, setLinkTextInput] = useState('');
+  const [linkNewTab, setLinkNewTab] = useState(true);
   const [linkError, setLinkError] = useState('');
+  const [linkSelectionPreview, setLinkSelectionPreview] = useState('');
 
-  // Insert / Edit Lead Capture Form modal state (matches Screenshot 1)
+  // Insert / Edit Lead Capture Form modal state
   const [leadModalOpen, setLeadModalOpen] = useState(false);
-  const [editingLeadIndex, setEditingLeadIndex] = useState<number | null>(null);
+  const [editingLeadSegIdx, setEditingLeadSegIdx] = useState<number | null>(null);
+  const [leadCursorHint, setLeadCursorHint] = useState('');
   const [formHeadline, setFormHeadline] = useState('');
   const [formSubtext, setFormSubtext] = useState('');
   const [formButtonText, setFormButtonText] = useState('');
+
+  const bumpSync = useCallback(() => {
+    setSyncNonce((n) => n + 1);
+  }, []);
+
+  const commitValue = useCallback(
+    (nextHtml: string, options?: { syncDom?: boolean; recordHistory?: boolean }) => {
+      const cleaned = sanitizeBlogHtml(nextHtml);
+      if (options?.recordHistory !== false && cleaned !== lastRecordedValueRef.current) {
+        undoStackRef.current.push(lastRecordedValueRef.current);
+        if (undoStackRef.current.length > 60) {
+          undoStackRef.current.shift();
+        }
+        redoStackRef.current = [];
+        lastRecordedValueRef.current = cleaned;
+      }
+      onChange(cleaned);
+      if (options?.syncDom) {
+        bumpSync();
+      }
+    },
+    [onChange, bumpSync]
+  );
+
+  // Sync external document load into history baseline
+  useEffect(() => {
+    if (value !== lastRecordedValueRef.current) {
+      lastRecordedValueRef.current = value;
+    }
+  }, [value]);
+
+  const registerChunkEl = useCallback((idx: number, el: HTMLDivElement | null) => {
+    if (el) {
+      chunkElsRef.current.set(idx, el);
+      if (idx === activeChunkIdxRef.current || !activeChunkElRef.current) {
+        activeChunkElRef.current = el;
+      }
+    } else {
+      chunkElsRef.current.delete(idx);
+    }
+  }, []);
 
   const wordCount = useMemo(() => {
     const plain = value
@@ -178,7 +346,7 @@ export function RichTextEditor({
     return map;
   }, [contentSegments]);
 
-  const saveSelectionInChunk = (el: HTMLDivElement | null, chunkIdx: number) => {
+  const saveSelectionInChunk = useCallback((el: HTMLDivElement | null, chunkIdx: number) => {
     activeChunkIdxRef.current = chunkIdx;
     if (!el) return;
     activeChunkElRef.current = el;
@@ -189,105 +357,471 @@ export function RichTextEditor({
         savedRangeRef.current = range.cloneRange();
       }
     }
+  }, []);
+
+  // Track live selection changes reliably (keyboard selections, mouse drags ending outside box, etc.)
+  useEffect(() => {
+    if (mode !== 'visual') return;
+    const handleSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      for (const [idx, el] of chunkElsRef.current.entries()) {
+        if (el && document.body.contains(el) && el.contains(range.commonAncestorContainer)) {
+          activeChunkElRef.current = el;
+          activeChunkIdxRef.current = idx;
+          savedRangeRef.current = range.cloneRange();
+          try {
+            const fmt = (document.queryCommandValue('formatBlock') || 'p')
+              .toLowerCase()
+              .replace(/[<>]/g, '');
+            if (['p', 'h2', 'h3', 'h4', 'blockquote'].includes(fmt)) {
+              setBlockFormat(fmt);
+            }
+          } catch {
+            // Ignore queryCommandValue edge errors
+          }
+          break;
+        }
+      }
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+  }, [mode]);
+
+  // Close open dropdown menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        toolbarContainerRef.current &&
+        !toolbarContainerRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenu]);
+
+  const commitChunkChange = useCallback(
+    (segIdx: number, nextChunkHtml: string, syncDom = false) => {
+      const updated = contentSegments.map((seg, idx) =>
+        idx === segIdx ? { ...seg, html: nextChunkHtml } : seg
+      );
+      commitValue(serializeSegments(updated), { syncDom });
+    },
+    [contentSegments, commitValue]
+  );
+
+  const captureActiveSelectionSnapshot = useCallback((): {
+    el: HTMLDivElement | null;
+    idx: number;
+    range: Range | null;
+  } => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const liveRange = sel.getRangeAt(0);
+      for (const [idx, el] of chunkElsRef.current.entries()) {
+        if (el && document.body.contains(el) && el.contains(liveRange.commonAncestorContainer)) {
+          const cloned = liveRange.cloneRange();
+          savedRangeRef.current = cloned;
+          activeChunkElRef.current = el;
+          activeChunkIdxRef.current = idx;
+          return { el, idx, range: cloned };
+        }
+      }
+    }
+
+    const storedRange = savedRangeRef.current;
+    const storedIdx = activeChunkIdxRef.current;
+    const storedEl = chunkElsRef.current.get(storedIdx) ?? activeChunkElRef.current;
+    if (
+      storedEl &&
+      document.body.contains(storedEl) &&
+      storedRange &&
+      storedEl.contains(storedRange.commonAncestorContainer)
+    ) {
+      return { el: storedEl, idx: storedIdx, range: storedRange.cloneRange() };
+    }
+
+    const fallbackIdx = chunkElsRef.current.has(storedIdx)
+      ? storedIdx
+      : (Array.from(chunkElsRef.current.keys()).pop() ?? 0);
+    const fallbackEl = chunkElsRef.current.get(fallbackIdx) ?? null;
+    return { el: fallbackEl, idx: fallbackIdx, range: null };
+  }, []);
+
+  const restoreRangeIntoChunk = (el: HTMLDivElement, range: Range | null): boolean => {
+    el.focus({ preventScroll: true });
+    if (!range || !el.contains(range.commonAncestorContainer)) {
+      return false;
+    }
+    const sel = window.getSelection();
+    if (!sel) return false;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
   };
 
-  const commitChunkChange = (segIdx: number, nextChunkHtml: string) => {
-    const updated = contentSegments.map((seg, idx) =>
-      idx === segIdx ? { ...seg, html: nextChunkHtml } : seg
-    );
-    onChange(sanitizeBlogHtml(serializeSegments(updated)));
+  const handleUndo = () => {
+    setOpenMenu(null);
+    if (undoStackRef.current.length > 0) {
+      const prev = undoStackRef.current.pop()!;
+      redoStackRef.current.push(value);
+      lastRecordedValueRef.current = prev;
+      onChange(prev);
+      bumpSync();
+      return;
+    }
+    exec('undo');
+  };
+
+  const handleRedo = () => {
+    setOpenMenu(null);
+    if (redoStackRef.current.length > 0) {
+      const next = redoStackRef.current.pop()!;
+      undoStackRef.current.push(value);
+      lastRecordedValueRef.current = next;
+      onChange(next);
+      bumpSync();
+      return;
+    }
+    exec('redo');
   };
 
   const exec = (cmd: string, arg?: string) => {
     setOpenMenu(null);
     if (mode !== 'visual') setMode('visual');
+    const snap = captureActiveSelectionSnapshot();
     window.setTimeout(() => {
-      const targetEl = activeChunkElRef.current;
-      const targetIdx = activeChunkIdxRef.current;
+      const targetEl =
+        (snap.el && document.body.contains(snap.el) ? snap.el : null) ||
+        chunkElsRef.current.get(snap.idx) ||
+        chunkElsRef.current.get(0) ||
+        null;
+      const targetIdx = snap.idx;
       if (targetEl && document.body.contains(targetEl)) {
-        targetEl.focus();
+        restoreRangeIntoChunk(targetEl, snap.range);
         document.execCommand(cmd, false, arg);
+        saveSelectionInChunk(targetEl, targetIdx);
         commitChunkChange(targetIdx, sanitizeBlogHtml(targetEl.innerHTML));
       }
     }, 0);
   };
 
-  const insertHtmlSnippet = (snippet: string, restoreSavedSelection = false) => {
+  // Insert inline/table/image snippet at exact saved cursor Range (never jumps to start)
+  const insertHtmlAtCursor = (
+    snippet: string,
+    overrideSnapshot?: { el: HTMLDivElement | null; idx: number; range: Range | null }
+  ) => {
     setOpenMenu(null);
     if (mode === 'html') {
-      onChange(`${value}\n${snippet}`);
+      commitValue(`${value}\n${snippet}`, { syncDom: true });
       return;
     }
     if (mode === 'preview') setMode('visual');
+
+    const snap = overrideSnapshot ?? captureActiveSelectionSnapshot();
     window.setTimeout(() => {
-      const targetEl = activeChunkElRef.current;
-      const targetIdx = activeChunkIdxRef.current;
+      const targetEl =
+        (snap.el && document.body.contains(snap.el) ? snap.el : null) ||
+        chunkElsRef.current.get(snap.idx) ||
+        null;
+      const targetIdx = snap.idx;
+
       if (targetEl && document.body.contains(targetEl)) {
-        targetEl.focus();
-        if (restoreSavedSelection && savedRangeRef.current) {
-          const sel = window.getSelection();
-          if (sel) {
-            sel.removeAllRanges();
-            sel.addRange(savedRangeRef.current);
+        const restored = restoreRangeIntoChunk(targetEl, snap.range);
+        let inserted = false;
+
+        if (restored) {
+          try {
+            inserted = document.execCommand('insertHTML', false, snippet);
+          } catch {
+            inserted = false;
           }
-          savedRangeRef.current = null;
+          if (!inserted && snap.range) {
+            try {
+              const range = snap.range;
+              range.deleteContents();
+              const frag = range.createContextualFragment(snippet);
+              const lastNode = frag.lastChild;
+              range.insertNode(frag);
+              if (lastNode) {
+                range.setStartAfter(lastNode);
+                range.collapse(true);
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+              }
+              inserted = true;
+            } catch {
+              inserted = false;
+            }
+          }
         }
-        const inserted = document.execCommand('insertHTML', false, snippet);
+
         if (!inserted) {
           targetEl.innerHTML = `${targetEl.innerHTML}${snippet}`;
         }
-        const nextChunkHtml = sanitizeBlogHtml(targetEl.innerHTML);
-        const updated = contentSegments.map((seg, idx) =>
-          idx === targetIdx ? { ...seg, html: nextChunkHtml } : seg
-        );
-        onChange(sanitizeBlogHtml(serializeSegments(updated)));
+        saveSelectionInChunk(targetEl, targetIdx);
+        commitChunkChange(targetIdx, sanitizeBlogHtml(targetEl.innerHTML), true);
       } else {
-        onChange(sanitizeBlogHtml(`${value}${snippet}`));
+        commitValue(`${value}${snippet}`, { syncDom: true });
       }
     }, 0);
+  };
+
+  // Deterministic block-level shortcode insertion (lead-form / apply-cta) at exact cursor line
+  const insertCmsBlockAtCursor = (
+    blockTagHtml: string,
+    snapshot?: { idx: number; range: Range | null }
+  ) => {
+    setOpenMenu(null);
+    if (mode === 'html') {
+      commitValue(`${value}\n${blockTagHtml}\n<p></p>`, { syncDom: true });
+      return;
+    }
+    if (mode === 'preview') setMode('visual');
+
+    const targetIdx = snapshot ? snapshot.idx : activeChunkIdxRef.current;
+    const range = snapshot ? snapshot.range : savedRangeRef.current;
+    const targetEl = chunkElsRef.current.get(targetIdx) ?? null;
+
+    if (
+      targetEl &&
+      document.body.contains(targetEl) &&
+      range &&
+      targetEl.contains(range.commonAncestorContainer)
+    ) {
+      const { beforeHtml, afterHtml } = splitChunkHtmlAtRange(targetEl, range);
+      const beforeChunk = beforeHtml ? `${beforeHtml}` : '';
+      const afterChunk = afterHtml || '<p><br></p>';
+
+      const nextSegments: BlogContentSegment[] = [];
+      contentSegments.forEach((seg, idx) => {
+        if (idx !== targetIdx) {
+          nextSegments.push(seg);
+          return;
+        }
+        if (beforeChunk) {
+          nextSegments.push({ type: 'html', html: beforeChunk });
+        }
+        nextSegments.push({ type: 'html', html: blockTagHtml });
+        nextSegments.push({ type: 'html', html: afterChunk });
+      });
+
+      const nextFullHtml = serializeSegments(nextSegments);
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      savedRangeRef.current = null;
+      const nextAfterChunkIdx = beforeChunk ? targetIdx + 2 : targetIdx + 1;
+      activeChunkIdxRef.current = nextAfterChunkIdx;
+      commitValue(nextFullHtml, { syncDom: true });
+      return;
+    }
+
+    // No cursor snapshot available (user hasn't clicked inside editor body yet): append cleanly after existing content
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    savedRangeRef.current = null;
+    commitValue(`${value}${blockTagHtml}<p><br></p>`, { syncDom: true });
   };
 
   const handleInsertLink = () => {
     setOpenMenu(null);
     setLinkError('');
-    setLinkUrlInput('https://');
-    setLinkPopoverOpen((prev) => !prev);
+
+    const snap = captureActiveSelectionSnapshot();
+    linkChunkIdxSnapshotRef.current = snap.idx;
+    linkRangeSnapshotRef.current = snap.range;
+
+    let detectedAnchor: HTMLAnchorElement | null = null;
+    let selectedText = '';
+
+    if (snap.el && snap.range && snap.el.contains(snap.range.commonAncestorContainer)) {
+      detectedAnchor = findEnclosingAnchor(snap.range.commonAncestorContainer, snap.el);
+      selectedText = snap.range.toString();
+      if (!selectedText && detectedAnchor) {
+        selectedText = detectedAnchor.textContent || '';
+      }
+    }
+
+    linkAnchorSnapshotRef.current = detectedAnchor;
+    linkSelectedTextSnapshotRef.current = selectedText;
+    setLinkSelectionPreview(selectedText.trim());
+
+    if (detectedAnchor) {
+      const existingHref = detectedAnchor.getAttribute('href') || 'https://';
+      setLinkUrlInput(existingHref);
+      setLinkTextInput(detectedAnchor.textContent || '');
+      setLinkNewTab(detectedAnchor.getAttribute('target') === '_blank');
+    } else {
+      setLinkUrlInput('https://');
+      setLinkTextInput(selectedText);
+      setLinkNewTab(true);
+    }
+
+    setLinkPopoverOpen(true);
+    window.setTimeout(() => {
+      linkUrlInputRef.current?.focus();
+      linkUrlInputRef.current?.select();
+    }, 10);
   };
 
   const handleConfirmLink = () => {
-    const safeUrl = sanitizeSafeUrl(linkUrlInput);
+    const rawUrl = linkUrlInput.trim();
+    const safeUrl = sanitizeSafeUrl(
+      rawUrl && !/^([a-z]+:|\/|#)/i.test(rawUrl) && rawUrl.includes('.')
+        ? `https://${rawUrl}`
+        : rawUrl
+    );
     if (!safeUrl) {
       setLinkError('Enter a valid https://, http://, or /path URL.');
       return;
     }
+
+    const customText = linkTextInput.trim();
+
+    if (mode === 'html') {
+      setLinkPopoverOpen(false);
+      setLinkError('');
+      const escapedHref = escapeHtmlAttr(safeUrl);
+      const attrs = linkNewTab ? ` target="_blank" rel="noopener noreferrer"` : '';
+      const anchorText = customText || safeUrl;
+      const escapedText = anchorText
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      insertHtmlAtCursor(`<a href="${escapedHref}"${attrs}>${escapedText}</a>`);
+      return;
+    }
+
+    const targetIdx = linkChunkIdxSnapshotRef.current;
+    const targetEl =
+      chunkElsRef.current.get(targetIdx) ?? chunkElsRef.current.get(0) ?? null;
+    const savedRange = linkRangeSnapshotRef.current;
+    const existingAnchor = linkAnchorSnapshotRef.current;
+
     setLinkPopoverOpen(false);
     setLinkError('');
-    if (mode === 'html') {
-      const escapedHref = safeUrl.replace(/"/g, '&quot;');
-      insertHtmlSnippet(`<a href="${escapedHref}">Link text</a>`);
-    } else {
-      exec('createLink', safeUrl);
+
+    if (!targetEl || !document.body.contains(targetEl)) {
+      const escapedHref = escapeHtmlAttr(safeUrl);
+      const attrs = linkNewTab ? ` target="_blank" rel="noopener noreferrer"` : '';
+      const anchorText = customText || safeUrl;
+      commitValue(`${value}<p><a href="${escapedHref}"${attrs}>${anchorText}</a></p>`, {
+        syncDom: true,
+      });
+      return;
     }
+
+    // 1. Editing an existing <a> link
+    if (existingAnchor && targetEl.contains(existingAnchor)) {
+      existingAnchor.setAttribute('href', safeUrl);
+      if (linkNewTab) {
+        existingAnchor.setAttribute('target', '_blank');
+        existingAnchor.setAttribute('rel', 'noopener noreferrer');
+      } else {
+        existingAnchor.removeAttribute('target');
+        existingAnchor.removeAttribute('rel');
+      }
+      if (customText && customText !== (existingAnchor.textContent || '').trim()) {
+        existingAnchor.textContent = customText;
+      }
+      commitChunkChange(targetIdx, sanitizeBlogHtml(targetEl.innerHTML), true);
+      linkRangeSnapshotRef.current = null;
+      linkAnchorSnapshotRef.current = null;
+      return;
+    }
+
+    // 2. Wrap exact selected text OR insert at exact caret inside targetEl
+    if (savedRange && targetEl.contains(savedRange.commonAncestorContainer)) {
+      const anchor = document.createElement('a');
+      anchor.setAttribute('href', safeUrl);
+      if (linkNewTab) {
+        anchor.setAttribute('target', '_blank');
+        anchor.setAttribute('rel', 'noopener noreferrer');
+      }
+
+      if (!savedRange.collapsed) {
+        const textUnchanged =
+          !customText ||
+          customText === linkSelectedTextSnapshotRef.current.trim();
+        if (textUnchanged) {
+          anchor.appendChild(savedRange.extractContents());
+        } else {
+          savedRange.deleteContents();
+          anchor.textContent = customText;
+        }
+        savedRange.insertNode(anchor);
+      } else {
+        anchor.textContent = customText || safeUrl;
+        savedRange.insertNode(anchor);
+      }
+
+      // Restore cursor right after inserted link
+      const afterRange = document.createRange();
+      afterRange.setStartAfter(anchor);
+      afterRange.collapse(true);
+      savedRangeRef.current = afterRange;
+      activeChunkIdxRef.current = targetIdx;
+
+      const sel = window.getSelection();
+      if (sel) {
+        targetEl.focus({ preventScroll: true });
+        sel.removeAllRanges();
+        sel.addRange(afterRange);
+      }
+
+      commitChunkChange(targetIdx, sanitizeBlogHtml(targetEl.innerHTML), true);
+      linkRangeSnapshotRef.current = null;
+      linkAnchorSnapshotRef.current = null;
+      return;
+    }
+
+    // 3. Fallback when editor was never focused: append a clean paragraph at END (NEVER prepend to title)
+    const p = document.createElement('p');
+    const a = document.createElement('a');
+    a.setAttribute('href', safeUrl);
+    if (linkNewTab) {
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+    }
+    a.textContent = customText || safeUrl;
+    p.appendChild(a);
+    targetEl.appendChild(p);
+    commitChunkChange(targetIdx, sanitizeBlogHtml(targetEl.innerHTML), true);
+    linkRangeSnapshotRef.current = null;
+    linkAnchorSnapshotRef.current = null;
   };
 
   const handleInsertTable = () => {
-    insertHtmlSnippet(
-      '<table><thead><tr><th>Parameter</th><th>Details</th></tr></thead><tbody><tr><td>Duration</td><td>2 Years (4 Semesters)</td></tr><tr><td>Recognition</td><td>UGC-Entitled &amp; NAAC Accredited</td></tr></tbody></table><p></p>'
+    const snap = captureActiveSelectionSnapshot();
+    insertHtmlAtCursor(
+      '<table><thead><tr><th>Parameter</th><th>Details</th></tr></thead><tbody><tr><td>Duration</td><td>2 Years (4 Semesters)</td></tr><tr><td>Recognition</td><td>UGC-Entitled &amp; NAAC Accredited</td></tr></tbody></table><p><br></p>',
+      snap
     );
   };
 
   const handleInsertImage = () => {
     setOpenMenu(null);
+    const snap = captureActiveSelectionSnapshot();
     onOpenMediaPicker((url, alt) => {
       const safeSrc = sanitizeSafeUrl(url);
       if (!safeSrc) return;
-      const escapedSrc = safeSrc.replace(/"/g, '&quot;');
-      const safeAlt = (alt || 'Online Manipal article image')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-      insertHtmlSnippet(`<p><img src="${escapedSrc}" alt="${safeAlt}" /></p>`);
+      const escapedSrc = escapeHtmlAttr(safeSrc);
+      const safeAlt = escapeHtmlAttr(alt || 'Online Manipal article image');
+      insertHtmlAtCursor(`<p><img src="${escapedSrc}" alt="${safeAlt}" /></p>`, snap);
     });
   };
 
@@ -296,31 +830,46 @@ export function RichTextEditor({
     if (onInsertFaqSection) {
       onInsertFaqSection();
     } else {
-      insertHtmlSnippet(
-        '<h2>Frequently Asked Questions</h2><h3>Is Online Manipal UGC-entitled?</h3><p>Yes, degrees from MAHE, Manipal University Jaipur, and Sikkim Manipal University are UGC-entitled.</p><p></p>'
+      insertHtmlAtCursor(
+        '<h2>Frequently Asked Questions</h2><h3>Is Online Manipal UGC-entitled?</h3><p>Yes, degrees from MAHE, Manipal University Jaipur, and Sikkim Manipal University are UGC-entitled.</p><p><br></p>'
       );
     }
   };
 
   const handleInsertApplyCta = () => {
-    insertHtmlSnippet('<div data-cms-block="apply-cta" data-cta-text="Apply Now"></div><p></p>');
+    const snap = captureActiveSelectionSnapshot();
+    insertCmsBlockAtCursor(
+      '<div data-cms-block="apply-cta" data-cta-text="Apply Now"></div>',
+      { idx: snap.idx, range: snap.range }
+    );
   };
 
   const openLeadCaptureModal = () => {
     setOpenMenu(null);
-    if (activeChunkElRef.current) {
-      saveSelectionInChunk(activeChunkElRef.current, activeChunkIdxRef.current);
-    }
-    setEditingLeadIndex(null);
+    const snap = captureActiveSelectionSnapshot();
+    insertChunkIdxSnapshotRef.current = snap.idx;
+    insertRangeSnapshotRef.current = snap.range;
+    const hasCursor = Boolean(
+      snap.el && snap.range && snap.el.contains(snap.range.commonAncestorContainer)
+    );
+    insertHasCursorRef.current = hasCursor;
+
+    setEditingLeadSegIdx(null);
+    setLeadCursorHint(
+      hasCursor
+        ? 'Will be inserted right at your cursor position in the article.'
+        : 'Tip: Click inside a paragraph first to place this form between sections (currently no cursor active — will insert at end).'
+    );
     setFormHeadline('');
     setFormSubtext('');
     setFormButtonText('');
     setLeadModalOpen(true);
   };
 
-  const openEditLeadCaptureModal = (leadIdx: number, seg: BlogContentSegment) => {
+  const openEditLeadCaptureModal = (segIdx: number, seg: BlogContentSegment) => {
     setOpenMenu(null);
-    setEditingLeadIndex(leadIdx);
+    setEditingLeadSegIdx(segIdx);
+    setLeadCursorHint('');
     setFormHeadline(seg.formHeadline || '');
     setFormSubtext(seg.hasCustomSubtext ? seg.formSubtext || '' : '');
     setFormButtonText(seg.ctaText || '');
@@ -344,19 +893,16 @@ export function RichTextEditor({
       finalButtonText
     )}"></div>`;
 
-    if (editingLeadIndex !== null) {
-      let seen = 0;
-      const updated = value.replace(
-        /<div[^>]*data-cms-block=["']lead-form["'][^>]*><\/div>/gi,
-        (match) => {
-          const isTarget = seen === editingLeadIndex;
-          seen += 1;
-          return isTarget ? tagHtml : match;
-        }
+    if (editingLeadSegIdx !== null) {
+      const updatedSegments = contentSegments.map((seg, idx) =>
+        idx === editingLeadSegIdx ? { ...seg, rawTag: tagHtml } : seg
       );
-      onChange(sanitizeBlogHtml(updated));
+      commitValue(serializeSegments(updatedSegments), { syncDom: true });
     } else {
-      insertHtmlSnippet(`${tagHtml}<p></p>`, true);
+      insertCmsBlockAtCursor(tagHtml, {
+        idx: insertChunkIdxSnapshotRef.current,
+        range: insertRangeSnapshotRef.current,
+      });
     }
 
     onLeadFormCreated?.({
@@ -366,12 +912,99 @@ export function RichTextEditor({
     });
 
     setLeadModalOpen(false);
-    setEditingLeadIndex(null);
+    setEditingLeadSegIdx(null);
   };
 
   const handleRemoveBlockSegment = (targetSegIdx: number) => {
     const nextSegments = contentSegments.filter((_, idx) => idx !== targetSegIdx);
-    onChange(sanitizeBlogHtml(serializeSegments(nextSegments)));
+    commitValue(serializeSegments(nextSegments), { syncDom: true });
+  };
+
+  // Allow moving an embedded form or CTA block up/down one paragraph block at a time
+  const handleMoveBlockSegment = (targetSegIdx: number, direction: 'up' | 'down') => {
+    const next = [...contentSegments];
+    const blockSeg = next[targetSegIdx];
+    if (!blockSeg || blockSeg.type === 'html') return;
+
+    if (direction === 'up') {
+      if (targetSegIdx === 0) return;
+      const prevSeg = next[targetSegIdx - 1];
+      if (prevSeg.type !== 'html') {
+        next[targetSegIdx - 1] = blockSeg;
+        next[targetSegIdx] = prevSeg;
+        commitValue(serializeSegments(next), { syncDom: true });
+        return;
+      }
+      const prevNodes = parseTopLevelNodes(prevSeg.html || '');
+      if (prevNodes.length <= 1) {
+        // Swap with the whole previous HTML chunk
+        const nextSeg = next[targetSegIdx + 1];
+        if (nextSeg && nextSeg.type === 'html') {
+          next[targetSegIdx + 1] = {
+            type: 'html',
+            html: `${prevSeg.html || ''}${nextSeg.html || ''}`,
+          };
+          next.splice(targetSegIdx - 1, 1);
+        } else {
+          next[targetSegIdx - 1] = blockSeg;
+          next[targetSegIdx] = prevSeg;
+        }
+      } else {
+        const movedNode = prevNodes.pop()!;
+        const movedHtml = nodesToHtml([movedNode]);
+        next[targetSegIdx - 1] = { type: 'html', html: nodesToHtml(prevNodes) };
+        const afterSeg = next[targetSegIdx + 1];
+        if (afterSeg && afterSeg.type === 'html') {
+          next[targetSegIdx + 1] = {
+            type: 'html',
+            html: `${movedHtml}${afterSeg.html || ''}`,
+          };
+        } else {
+          next.splice(targetSegIdx + 1, 0, { type: 'html', html: movedHtml });
+        }
+      }
+      commitValue(serializeSegments(next), { syncDom: true });
+      return;
+    }
+
+    // Move down
+    if (targetSegIdx >= next.length - 1) return;
+    const afterSeg = next[targetSegIdx + 1];
+    if (afterSeg.type !== 'html') {
+      next[targetSegIdx + 1] = blockSeg;
+      next[targetSegIdx] = afterSeg;
+      commitValue(serializeSegments(next), { syncDom: true });
+      return;
+    }
+    const afterNodes = parseTopLevelNodes(afterSeg.html || '');
+    if (afterNodes.length === 0) return;
+    if (afterNodes.length === 1) {
+      const prevSeg = next[targetSegIdx - 1];
+      if (prevSeg && prevSeg.type === 'html') {
+        next[targetSegIdx - 1] = {
+          type: 'html',
+          html: `${prevSeg.html || ''}${afterSeg.html || ''}`,
+        };
+        next.splice(targetSegIdx + 1, 1);
+      } else {
+        next[targetSegIdx + 1] = blockSeg;
+        next[targetSegIdx] = afterSeg;
+      }
+    } else {
+      const movedNode = afterNodes.shift()!;
+      const movedHtml = nodesToHtml([movedNode]);
+      next[targetSegIdx + 1] = { type: 'html', html: nodesToHtml(afterNodes) };
+      const prevSeg = next[targetSegIdx - 1];
+      if (prevSeg && prevSeg.type === 'html') {
+        next[targetSegIdx - 1] = {
+          type: 'html',
+          html: `${prevSeg.html || ''}${movedHtml}`,
+        };
+      } else {
+        next.splice(targetSegIdx, 0, { type: 'html', html: movedHtml });
+      }
+    }
+    commitValue(serializeSegments(next), { syncDom: true });
   };
 
   const menuBarItems: Array<{
@@ -393,7 +1026,7 @@ export function RichTextEditor({
         {
           label: 'Clear Document',
           onClick: () => {
-            onChange('<p></p>');
+            commitValue('<p></p>', { syncDom: true });
             setOpenMenu(null);
           },
         },
@@ -403,8 +1036,8 @@ export function RichTextEditor({
       key: 'edit',
       label: 'Edit',
       actions: [
-        { label: 'Undo', onClick: () => exec('undo') },
-        { label: 'Redo', onClick: () => exec('redo') },
+        { label: 'Undo', onClick: handleUndo },
+        { label: 'Redo', onClick: handleRedo },
         { label: 'Select All', onClick: () => exec('selectAll') },
       ],
     },
@@ -417,6 +1050,7 @@ export function RichTextEditor({
           onClick: () => {
             setMode('visual');
             setOpenMenu(null);
+            bumpSync();
           },
         },
         {
@@ -472,7 +1106,9 @@ export function RichTextEditor({
         {
           label: 'HTML Source Mode',
           onClick: () => {
-            setMode(mode === 'html' ? 'visual' : 'html');
+            const nextMode = mode === 'html' ? 'visual' : 'html';
+            setMode(nextMode);
+            if (nextMode === 'visual') bumpSync();
             setOpenMenu(null);
           },
         },
@@ -506,239 +1142,295 @@ export function RichTextEditor({
         fullscreen ? 'fixed inset-4 z-50 shadow-2xl' : ''
       }`}
     >
-      {/* Menu Bar */}
-      <div className="bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 relative">
-        <div className="flex items-center flex-wrap gap-0.5 text-[13px] text-slate-700">
-          {menuBarItems.map((menu) => (
-            <div key={menu.key} className="relative">
-              <button
-                type="button"
-                onClick={() => setOpenMenu(openMenu === menu.key ? null : menu.key)}
-                className={`px-2.5 py-1 rounded hover:bg-slate-100 transition-colors ${
-                  openMenu === menu.key ? 'bg-slate-100 text-slate-950 font-medium' : ''
-                }`}
-              >
-                {menu.label}
-              </button>
-              {openMenu === menu.key && (
-                <div className="absolute left-0 top-full mt-1 w-56 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-40">
-                  {menu.actions.map((act) => (
-                    <button
-                      key={act.label}
-                      type="button"
-                      onClick={act.onClick}
-                      className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-950"
-                    >
-                      {act.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
+      {/* Toolbar wrapper (outside-click checks this ref; all buttons preventDefault onMouseDown to keep editor selection intact) */}
+      <div ref={toolbarContainerRef}>
+        {/* Menu Bar */}
+        <div className="bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 relative">
+          <div className="flex items-center flex-wrap gap-0.5 text-[13px] text-slate-700">
+            {menuBarItems.map((menu) => (
+              <div key={menu.key} className="relative">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setOpenMenu(openMenu === menu.key ? null : menu.key)}
+                  className={`px-2.5 py-1 rounded hover:bg-slate-100 transition-colors ${
+                    openMenu === menu.key ? 'bg-slate-100 text-slate-950 font-medium' : ''
+                  }`}
+                >
+                  {menu.label}
+                </button>
+                {openMenu === menu.key && (
+                  <div className="absolute left-0 top-full mt-1 w-56 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-40">
+                    {menu.actions.map((act) => (
+                      <button
+                        key={act.label}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={act.onClick}
+                        className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-950"
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Formatting Row 1 */}
+        <div className="bg-white border-b border-slate-200 px-2.5 py-1.5 flex flex-wrap items-center gap-1 text-slate-700">
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={handleUndo} title="Undo" className="p-1.5 rounded hover:bg-slate-100">
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={handleRedo} title="Redo" className="p-1.5 rounded hover:bg-slate-100">
+            <Redo2 className="w-4 h-4" />
+          </button>
+
+          <span className="w-px h-5 bg-slate-200 mx-1" />
+
+          <select
+            aria-label="Block format"
+            value={blockFormat}
+            onChange={(e) => {
+              const tag = e.target.value;
+              setBlockFormat(tag);
+              exec('formatBlock', tag);
+            }}
+            className="px-2.5 py-1 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-md focus:outline-none"
+          >
+            <option value="p">Paragraph</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option>
+            <option value="h4">Heading 4</option>
+            <option value="blockquote">Blockquote</option>
+          </select>
+
+          <span className="w-px h-5 bg-slate-200 mx-1" />
+
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('bold')} title="Bold" className="p-1.5 rounded hover:bg-slate-100">
+            <Bold className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('italic')} title="Italic" className="p-1.5 rounded hover:bg-slate-100">
+            <Italic className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('underline')} title="Underline" className="p-1.5 rounded hover:bg-slate-100">
+            <Underline className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('strikeThrough')} title="Strikethrough" className="p-1.5 rounded hover:bg-slate-100">
+            <Strikethrough className="w-4 h-4" />
+          </button>
+
+          <span className="w-px h-5 bg-slate-200 mx-1" />
+
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('foreColor', '#0F172A')} title="Text Color" className="p-1.5 rounded hover:bg-slate-100 font-bold text-xs underline decoration-slate-900">
+            A
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('hiliteColor', '#FEF3C7')} title="Highlight" className="p-1.5 rounded hover:bg-slate-100">
+            <Highlighter className="w-4 h-4" />
+          </button>
+
+          <span className="w-px h-5 bg-slate-200 mx-1" />
+
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('justifyLeft')} title="Align Left" className="p-1.5 rounded hover:bg-slate-100">
+            <AlignLeft className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('justifyCenter')} title="Align Center" className="p-1.5 rounded hover:bg-slate-100">
+            <AlignCenter className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('justifyRight')} title="Align Right" className="p-1.5 rounded hover:bg-slate-100">
+            <AlignRight className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('justifyFull')} title="Justify" className="p-1.5 rounded hover:bg-slate-100">
+            <AlignJustify className="w-4 h-4" />
+          </button>
+
+          <span className="w-px h-5 bg-slate-200 mx-1" />
+
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('insertUnorderedList')} title="Bullet List" className="p-1.5 rounded hover:bg-slate-100">
+            <List className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('insertOrderedList')} title="Numbered List" className="p-1.5 rounded hover:bg-slate-100">
+            <ListOrdered className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('outdent')} title="Decrease Indent" className="p-1.5 rounded hover:bg-slate-100">
+            <Outdent className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('indent')} title="Increase Indent" className="p-1.5 rounded hover:bg-slate-100">
+            <Indent className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Formatting Row 2 */}
+        <div className="bg-white border-b border-slate-200 px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 text-slate-700">
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={handleInsertLink} title="Insert or Edit Link" className="p-1.5 rounded hover:bg-slate-100">
+            <Link2 className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('unlink')} title="Remove Link" className="p-1.5 rounded hover:bg-slate-100">
+            <Unlink className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={handleInsertImage} title="Insert Image" className="p-1.5 rounded hover:bg-slate-100">
+            <ImageIcon className="w-4 h-4" />
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={handleInsertTable} title="Insert Table" className="p-1.5 rounded hover:bg-slate-100">
+            <TableIcon className="w-4 h-4" />
+          </button>
+
+          <span className="w-px h-5 bg-slate-200 mx-0.5" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleInsertFaqBlock}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-slate-100 text-xs font-medium text-slate-800"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-slate-600" />
+            <span>FAQ Block</span>
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={openLeadCaptureModal}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-slate-100 text-xs font-medium text-slate-800"
+          >
+            <FileText className="w-3.5 h-3.5 text-slate-600" />
+            <span>Lead Form</span>
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleInsertApplyCta}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-red-50 text-xs font-medium text-[#DC2626]"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Apply CTA</span>
+          </button>
+        </div>
+
+        {/* Formatting Row 3 */}
+        <div className="bg-white border-b border-slate-200 px-2.5 py-1.5 flex items-center gap-1 text-slate-700">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const nextMode = mode === 'html' ? 'visual' : 'html';
+              setMode(nextMode);
+              if (nextMode === 'visual') bumpSync();
+            }}
+            title="HTML Source Code"
+            className={`p-1.5 rounded ${mode === 'html' ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
+          >
+            <Code2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setFullscreen((f) => !f)}
+            title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            className="p-1.5 rounded hover:bg-slate-100"
+          >
+            {fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const nextMode = mode === 'preview' ? 'visual' : 'preview';
+              setMode(nextMode);
+              if (nextMode === 'visual') bumpSync();
+            }}
+            title="Preview Content"
+            className={`p-1.5 rounded ${mode === 'preview' ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
+          >
+            <Eye className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => exec('removeFormat')}
+            title="Clear Formatting"
+            className="p-1.5 rounded hover:bg-slate-100"
+          >
+            <RemoveFormatting className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
-      {/* Formatting Row 1 */}
-      <div className="bg-white border-b border-slate-200 px-2.5 py-1.5 flex flex-wrap items-center gap-1 text-slate-700">
-        <button type="button" onClick={() => exec('undo')} title="Undo" className="p-1.5 rounded hover:bg-slate-100">
-          <Undo2 className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('redo')} title="Redo" className="p-1.5 rounded hover:bg-slate-100">
-          <Redo2 className="w-4 h-4" />
-        </button>
-
-        <span className="w-px h-5 bg-slate-200 mx-1" />
-
-        <select
-          aria-label="Block format"
-          value={blockFormat}
-          onChange={(e) => {
-            const tag = e.target.value;
-            setBlockFormat(tag);
-            exec('formatBlock', tag);
-          }}
-          className="px-2.5 py-1 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-md focus:outline-none"
-        >
-          <option value="p">Paragraph</option>
-          <option value="h2">Heading 2</option>
-          <option value="h3">Heading 3</option>
-          <option value="h4">Heading 4</option>
-          <option value="blockquote">Blockquote</option>
-        </select>
-
-        <span className="w-px h-5 bg-slate-200 mx-1" />
-
-        <button type="button" onClick={() => exec('bold')} title="Bold" className="p-1.5 rounded hover:bg-slate-100">
-          <Bold className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('italic')} title="Italic" className="p-1.5 rounded hover:bg-slate-100">
-          <Italic className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('underline')} title="Underline" className="p-1.5 rounded hover:bg-slate-100">
-          <Underline className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('strikeThrough')} title="Strikethrough" className="p-1.5 rounded hover:bg-slate-100">
-          <Strikethrough className="w-4 h-4" />
-        </button>
-
-        <span className="w-px h-5 bg-slate-200 mx-1" />
-
-        <button type="button" onClick={() => exec('foreColor', '#0F172A')} title="Text Color" className="p-1.5 rounded hover:bg-slate-100 font-bold text-xs underline decoration-slate-900">
-          A
-        </button>
-        <button type="button" onClick={() => exec('hiliteColor', '#FEF3C7')} title="Highlight" className="p-1.5 rounded hover:bg-slate-100">
-          <Highlighter className="w-4 h-4" />
-        </button>
-
-        <span className="w-px h-5 bg-slate-200 mx-1" />
-
-        <button type="button" onClick={() => exec('justifyLeft')} title="Align Left" className="p-1.5 rounded hover:bg-slate-100">
-          <AlignLeft className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('justifyCenter')} title="Align Center" className="p-1.5 rounded hover:bg-slate-100">
-          <AlignCenter className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('justifyRight')} title="Align Right" className="p-1.5 rounded hover:bg-slate-100">
-          <AlignRight className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('justifyFull')} title="Justify" className="p-1.5 rounded hover:bg-slate-100">
-          <AlignJustify className="w-4 h-4" />
-        </button>
-
-        <span className="w-px h-5 bg-slate-200 mx-1" />
-
-        <button type="button" onClick={() => exec('insertUnorderedList')} title="Bullet List" className="p-1.5 rounded hover:bg-slate-100">
-          <List className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('insertOrderedList')} title="Numbered List" className="p-1.5 rounded hover:bg-slate-100">
-          <ListOrdered className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('outdent')} title="Decrease Indent" className="p-1.5 rounded hover:bg-slate-100">
-          <Outdent className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('indent')} title="Increase Indent" className="p-1.5 rounded hover:bg-slate-100">
-          <Indent className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Formatting Row 2 */}
-      <div className="bg-white border-b border-slate-200 px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 text-slate-700">
-        <button type="button" onClick={handleInsertLink} title="Insert Link" className="p-1.5 rounded hover:bg-slate-100">
-          <Link2 className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => exec('unlink')} title="Remove Link" className="p-1.5 rounded hover:bg-slate-100">
-          <Unlink className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={handleInsertImage} title="Insert Image" className="p-1.5 rounded hover:bg-slate-100">
-          <ImageIcon className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={handleInsertTable} title="Insert Table" className="p-1.5 rounded hover:bg-slate-100">
-          <TableIcon className="w-4 h-4" />
-        </button>
-
-        <span className="w-px h-5 bg-slate-200 mx-0.5" />
-
-        <button
-          type="button"
-          onClick={handleInsertFaqBlock}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-slate-100 text-xs font-medium text-slate-800"
-        >
-          <HelpCircle className="w-3.5 h-3.5 text-slate-600" />
-          <span>FAQ Block</span>
-        </button>
-        <button
-          type="button"
-          onClick={openLeadCaptureModal}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-slate-100 text-xs font-medium text-slate-800"
-        >
-          <FileText className="w-3.5 h-3.5 text-slate-600" />
-          <span>Lead Form</span>
-        </button>
-        <button
-          type="button"
-          onClick={handleInsertApplyCta}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-red-50 text-xs font-medium text-[#DC2626]"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>Apply CTA</span>
-        </button>
-      </div>
-
-      {/* Formatting Row 3 */}
-      <div className="bg-white border-b border-slate-200 px-2.5 py-1.5 flex items-center gap-1 text-slate-700">
-        <button
-          type="button"
-          onClick={() => setMode(mode === 'html' ? 'visual' : 'html')}
-          title="HTML Source Code"
-          className={`p-1.5 rounded ${mode === 'html' ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <Code2 className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setFullscreen((f) => !f)}
-          title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-          className="p-1.5 rounded hover:bg-slate-100"
-        >
-          {fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-        </button>
-        <button
-          type="button"
-          onClick={() => setMode(mode === 'preview' ? 'visual' : 'preview')}
-          title="Preview Content"
-          className={`p-1.5 rounded ${mode === 'preview' ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <Eye className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => exec('removeFormat')}
-          title="Clear Formatting"
-          className="p-1.5 rounded hover:bg-slate-100"
-        >
-          <RemoveFormatting className="w-4 h-4" />
-        </button>
-      </div>
-
       {linkPopoverOpen && (
-        <div className="bg-slate-50 border-b border-slate-200 px-3 py-2.5 flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={linkUrlInput}
-            onChange={(e) => {
-              setLinkUrlInput(e.target.value);
-              setLinkError('');
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleConfirmLink();
-              } else if (e.key === 'Escape') {
+        <div className="bg-slate-50 border-b border-slate-200 px-3 py-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span>
+              {linkAnchorSnapshotRef.current
+                ? 'Editing link:'
+                : linkSelectionPreview
+                  ? `Selected text: "${linkSelectionPreview.slice(0, 80)}${linkSelectionPreview.length > 80 ? '...' : ''}"`
+                  : 'Inserting link at cursor position:'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={linkUrlInputRef}
+              type="text"
+              value={linkUrlInput}
+              onChange={(e) => {
+                setLinkUrlInput(e.target.value);
+                setLinkError('');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleConfirmLink();
+                } else if (e.key === 'Escape') {
+                  setLinkPopoverOpen(false);
+                }
+              }}
+              placeholder="URL (e.g. https://deb.ugc.ac.in/ or /#courses)"
+              className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
+            />
+            <input
+              type="text"
+              value={linkTextInput}
+              onChange={(e) => setLinkTextInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleConfirmLink();
+                } else if (e.key === 'Escape') {
+                  setLinkPopoverOpen(false);
+                }
+              }}
+              placeholder="Link anchor text (optional)"
+              className="flex-1 min-w-[160px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
+            />
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 px-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={linkNewTab}
+                onChange={(e) => setLinkNewTab(e.target.checked)}
+                className="accent-[#DC2626] w-3.5 h-3.5"
+              />
+              <span>New tab</span>
+            </label>
+            <button
+              type="button"
+              onClick={handleConfirmLink}
+              className="px-3.5 py-1.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold"
+            >
+              {linkAnchorSnapshotRef.current ? 'Update Link' : 'Apply Link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setLinkPopoverOpen(false);
-              }
-            }}
-            placeholder="https://... or /#courses"
-            className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
-          />
-          <button
-            type="button"
-            onClick={handleConfirmLink}
-            className="px-3 py-1.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold"
-          >
-            Insert Link
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setLinkPopoverOpen(false);
-              setLinkError('');
-            }}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700"
-          >
-            Cancel
-          </button>
-          {linkError && <span className="text-xs text-red-600 w-full">{linkError}</span>}
+                setLinkError('');
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+          </div>
+          {linkError && <div className="text-xs text-red-600">{linkError}</div>}
         </div>
       )}
 
@@ -764,23 +1456,48 @@ export function RichTextEditor({
               return (
                 <div key={`editor-form-${segIdx}`} className="px-5 py-3">
                   <div className="relative group">
-                    <div className="flex items-center justify-end gap-3 mb-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEditLeadCaptureModal(leadIdx, seg)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0066FF] hover:underline"
-                      >
-                        <Pencil className="w-3 h-3" aria-hidden="true" />
-                        <span>Edit Form</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveBlockSegment(segIdx)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626] hover:underline"
-                      >
-                        <Trash2 className="w-3 h-3" aria-hidden="true" />
-                        <span>Remove</span>
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        Embedded Lead Capture Form #{leadIdx + 1}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={segIdx === 0}
+                          onClick={() => handleMoveBlockSegment(segIdx, 'up')}
+                          title="Move form up one paragraph"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-950 disabled:opacity-35"
+                        >
+                          <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                          <span>Move Up</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={segIdx >= contentSegments.length - 1}
+                          onClick={() => handleMoveBlockSegment(segIdx, 'down')}
+                          title="Move form down one paragraph"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-950 disabled:opacity-35"
+                        >
+                          <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                          <span>Move Down</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditLeadCaptureModal(segIdx, seg)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0066FF] hover:underline"
+                        >
+                          <Pencil className="w-3 h-3" aria-hidden="true" />
+                          <span>Edit Form</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBlockSegment(segIdx)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626] hover:underline"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
                     </div>
                     <GlobalAdmissionForm
                       variant="cms-apply-card"
@@ -805,7 +1522,7 @@ export function RichTextEditor({
             if (seg.type === 'cta') {
               return (
                 <div key={`editor-cta-${segIdx}`} className="px-5 py-3">
-                  <div className="rounded-xl bg-red-50 border border-dashed border-[#DC2626] p-4 flex items-center justify-between gap-4">
+                  <div className="rounded-xl bg-red-50 border border-dashed border-[#DC2626] p-4 flex flex-wrap items-center justify-between gap-4">
                     <div>
                       <div className="text-xs font-bold uppercase tracking-wide text-[#DC2626]">
                         Embedded Apply CTA Banner
@@ -814,14 +1531,34 @@ export function RichTextEditor({
                         Button: {seg.ctaText || 'Apply Now'}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveBlockSegment(segIdx)}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626] hover:underline"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Remove</span>
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={segIdx === 0}
+                        onClick={() => handleMoveBlockSegment(segIdx, 'up')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-950 disabled:opacity-35"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Up</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={segIdx >= contentSegments.length - 1}
+                        onClick={() => handleMoveBlockSegment(segIdx, 'down')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-950 disabled:opacity-35"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Down</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveBlockSegment(segIdx)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626] hover:underline"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -832,7 +1569,10 @@ export function RichTextEditor({
             return (
               <EditableHtmlChunk
                 key={`editor-html-${segIdx}`}
+                chunkIndex={segIdx}
                 html={seg.html || ''}
+                syncNonce={syncNonce}
+                registerChunkEl={registerChunkEl}
                 minHeightClass={
                   isFirstOnlyChunk
                     ? 'min-h-[360px]'
@@ -847,9 +1587,9 @@ export function RichTextEditor({
                       ? 'Continue writing below...'
                       : undefined
                 }
-                onFocusChunk={(el) => saveSelectionInChunk(el, segIdx)}
-                onSelectionSnapshot={(el) => saveSelectionInChunk(el, segIdx)}
-                onChangeHtml={(nextHtml) => commitChunkChange(segIdx, nextHtml)}
+                onFocusChunk={(el, idx) => saveSelectionInChunk(el, idx)}
+                onSelectionSnapshot={(el, idx) => saveSelectionInChunk(el, idx)}
+                onChangeHtml={(nextHtml) => commitChunkChange(segIdx, nextHtml, false)}
               />
             );
           })}
@@ -857,7 +1597,7 @@ export function RichTextEditor({
       ) : mode === 'html' ? (
         <textarea
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => commitValue(e.target.value, { recordHistory: true })}
           rows={18}
           className="w-full flex-1 p-4 font-mono text-xs text-slate-800 bg-slate-50 focus:outline-none"
           placeholder="<h2>Section Heading</h2><p>Write article content...</p>"
@@ -922,13 +1662,13 @@ export function RichTextEditor({
         <span className="tabular-nums font-medium">{wordCount} words</span>
       </div>
 
-      {/* Insert Lead Capture Form Modal (matches Screenshot 1) */}
+      {/* Insert / Edit Lead Capture Form Modal */}
       {leadModalOpen && (
         <div
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setLeadModalOpen(false);
-              setEditingLeadIndex(null);
+              setEditingLeadSegIdx(null);
             }
           }}
           role="dialog"
@@ -939,20 +1679,26 @@ export function RichTextEditor({
           <div className="bg-white rounded-2xl max-w-[520px] w-full p-6 shadow-2xl border border-slate-200">
             <div className="flex items-center justify-between">
               <h3 id="insert-lead-form-title" className="text-xl font-bold text-slate-900">
-                Insert Lead Capture Form
+                {editingLeadSegIdx !== null ? 'Edit Lead Capture Form' : 'Insert Lead Capture Form'}
               </h3>
               <button
                 type="button"
                 aria-label="Close modal"
                 onClick={() => {
                   setLeadModalOpen(false);
-                  setEditingLeadIndex(null);
+                  setEditingLeadSegIdx(null);
                 }}
                 className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {leadCursorHint && (
+              <p className="mt-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                {leadCursorHint}
+              </p>
+            )}
 
             <form onSubmit={handleConfirmLeadForm} className="mt-5 space-y-4">
               <div>
@@ -1012,7 +1758,7 @@ export function RichTextEditor({
                   type="button"
                   onClick={() => {
                     setLeadModalOpen(false);
-                    setEditingLeadIndex(null);
+                    setEditingLeadSegIdx(null);
                   }}
                   className="px-5 py-2 rounded-lg bg-[#F1F3F5] hover:bg-slate-200 text-sm font-semibold text-slate-800 transition-colors"
                 >
@@ -1022,7 +1768,7 @@ export function RichTextEditor({
                   type="submit"
                   className="px-5 py-2 rounded-lg bg-[#0066FF] hover:bg-[#0052CC] text-sm font-semibold text-white transition-colors shadow-xs"
                 >
-                  {editingLeadIndex !== null ? 'Update Form' : 'Insert Form'}
+                  {editingLeadSegIdx !== null ? 'Update Form' : 'Insert Form'}
                 </button>
               </div>
             </form>

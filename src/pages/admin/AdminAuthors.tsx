@@ -11,10 +11,19 @@ export function AdminAuthors() {
   const [email, setEmail] = useState('');
   const [bio, setBio] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
-  const [message, setMessage] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<BlogAuthor | null>(null);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const load = () => {
-    adminCmsApi.getAuthors().then((r) => setAuthors(r.authors)).catch(() => {});
+    adminCmsApi
+      .getAuthors()
+      .then((r) => setAuthors(r.authors))
+      .catch((err) =>
+        setNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to load authors.',
+        })
+      );
   };
 
   useEffect(() => {
@@ -27,10 +36,10 @@ export function AdminAuthors() {
       const payload = { name, role, email, bio, avatarUrl };
       if (editingId) {
         await adminCmsApi.updateAuthor(editingId, payload);
-        setMessage('Author profile updated.');
+        setNotice({ type: 'ok', text: 'Author profile updated.' });
       } else {
         await adminCmsApi.createAuthor(payload);
-        setMessage('Author profile created.');
+        setNotice({ type: 'ok', text: 'Author profile created.' });
       }
       setEditingId(null);
       setName('');
@@ -40,17 +49,31 @@ export function AdminAuthors() {
       setAvatarUrl('');
       load();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Action failed.');
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Action failed.' });
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await adminCmsApi.deleteAuthor(id);
-      setMessage('Author removed.');
+      await adminCmsApi.deleteAuthor(deleteTarget.id);
+      setNotice({ type: 'ok', text: `Removed author "${deleteTarget.name}".` });
+      if (editingId === deleteTarget.id) {
+        setEditingId(null);
+        setName('');
+        setRole('');
+        setEmail('');
+        setBio('');
+        setAvatarUrl('');
+      }
+      setDeleteTarget(null);
       load();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Unable to delete author.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to delete author.',
+      });
+      setDeleteTarget(null);
     }
   };
 
@@ -65,9 +88,18 @@ export function AdminAuthors() {
         </p>
       </div>
 
-      {message && (
-        <div className="bg-orange-50 border border-orange-200 text-neutral-900 px-4 py-2.5 rounded-xl text-xs font-medium">
-          {message}
+      {notice && (
+        <div
+          className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="underline ml-4">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -84,6 +116,7 @@ export function AdminAuthors() {
             <input
               type="text"
               required
+              minLength={2}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Dr. Meera Subramanian"
@@ -97,6 +130,7 @@ export function AdminAuthors() {
             <input
               type="text"
               required
+              minLength={2}
               value={role}
               onChange={(e) => setRole(e.target.value)}
               placeholder="Associate Professor · AI & Data Science"
@@ -110,6 +144,18 @@ export function AdminAuthors() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="faculty@onlinemanipal.edu"
+              className="w-full px-3 py-2 text-sm border border-neutral-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-neutral-700 mb-1">
+              Avatar URL (Optional)
+            </label>
+            <input
+              type="text"
+              value={avatarUrl}
+              onChange={(e) => setAvatarUrl(e.target.value)}
+              placeholder="/uploads/media/author.jpg or https://..."
               className="w-full px-3 py-2 text-sm border border-neutral-200 rounded-xl"
             />
           </div>
@@ -139,6 +185,7 @@ export function AdminAuthors() {
                   setRole('');
                   setEmail('');
                   setBio('');
+                  setAvatarUrl('');
                 }}
                 className="px-4 py-2 rounded-full border border-neutral-300 text-xs font-semibold"
               >
@@ -152,8 +199,12 @@ export function AdminAuthors() {
           {authors.map((a) => (
             <div key={a.id} className="p-4 sm:p-5 flex items-start justify-between gap-4">
               <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-full bg-orange-100 text-[#D95212] flex items-center justify-center shrink-0">
-                  <User className="w-5 h-5" />
+                <div className="w-10 h-10 rounded-full bg-orange-100 text-[#D95212] flex items-center justify-center shrink-0 overflow-hidden">
+                  {a.avatarUrl ? (
+                    <img src={a.avatarUrl} alt={a.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <User className="w-5 h-5" />
+                  )}
                 </div>
                 <div>
                   <div className="font-semibold text-neutral-950">{a.name}</div>
@@ -172,13 +223,15 @@ export function AdminAuthors() {
                     setBio(a.bio);
                     setAvatarUrl(a.avatarUrl);
                   }}
+                  title="Edit"
                   className="p-2 rounded-lg hover:bg-neutral-100 text-neutral-700"
                 >
                   <Edit3 className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDelete(a.id)}
+                  onClick={() => setDeleteTarget(a)}
+                  title="Delete"
                   className="p-2 rounded-lg hover:bg-red-50 text-red-600"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -188,6 +241,34 @@ export function AdminAuthors() {
           ))}
         </div>
       </div>
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
+            <h3 className="font-serif font-semibold text-xl text-neutral-950">Remove Author?</h3>
+            <p className="mt-2 text-sm text-neutral-600">
+              Remove <strong className="text-neutral-900">{deleteTarget.name}</strong>? Articles
+              assigned to this author will automatically be reassigned to a remaining author.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-full border border-neutral-300 text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="px-5 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-sm font-semibold"
+              >
+                Remove Author
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

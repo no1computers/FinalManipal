@@ -80,7 +80,7 @@ export function BlogPostPage({
   }, [blog]);
 
   const seoConfig = useMemo(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://www.onlinemanipal.com';
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
     if (!blog) {
       return {
         title: previewId ? 'Article Preview — Online Manipal CMS' : 'Article — Online Manipal',

@@ -10,10 +10,19 @@ export function AdminCategories() {
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [description, setDescription] = useState('');
-  const [message, setMessage] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<BlogCategory | null>(null);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const load = () => {
-    adminCmsApi.getCategories().then((r) => setCategories(r.categories)).catch(() => {});
+    adminCmsApi
+      .getCategories()
+      .then((r) => setCategories(r.categories))
+      .catch((err) =>
+        setNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to load categories.',
+        })
+      );
   };
 
   useEffect(() => {
@@ -29,10 +38,10 @@ export function AdminCategories() {
           slug: slug || slugify(name),
           description,
         });
-        setMessage('Category updated.');
+        setNotice({ type: 'ok', text: 'Category updated.' });
       } else {
         await adminCmsApi.createCategory({ name, slug: slug || slugify(name), description });
-        setMessage('Category created.');
+        setNotice({ type: 'ok', text: 'Category created.' });
       }
       setEditingId(null);
       setName('');
@@ -40,17 +49,29 @@ export function AdminCategories() {
       setDescription('');
       load();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Action failed.');
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Action failed.' });
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await adminCmsApi.deleteCategory(id);
-      setMessage('Category deleted.');
+      await adminCmsApi.deleteCategory(deleteTarget.id);
+      setNotice({ type: 'ok', text: `Deleted category "${deleteTarget.name}".` });
+      if (editingId === deleteTarget.id) {
+        setEditingId(null);
+        setName('');
+        setSlug('');
+        setDescription('');
+      }
+      setDeleteTarget(null);
       load();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Unable to delete category.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to delete category.',
+      });
+      setDeleteTarget(null);
     }
   };
 
@@ -65,9 +86,18 @@ export function AdminCategories() {
         </p>
       </div>
 
-      {message && (
-        <div className="bg-orange-50 border border-orange-200 text-neutral-900 px-4 py-2.5 rounded-xl text-xs font-medium">
-          {message}
+      {notice && (
+        <div
+          className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="underline ml-4">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -84,6 +114,7 @@ export function AdminCategories() {
             <input
               type="text"
               required
+              minLength={2}
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
@@ -161,7 +192,7 @@ export function AdminCategories() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDelete(c.id)}
+                  onClick={() => setDeleteTarget(c)}
                   className="p-2 rounded-lg hover:bg-red-50 text-red-600"
                   title="Delete"
                 >
@@ -172,6 +203,36 @@ export function AdminCategories() {
           ))}
         </div>
       </div>
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
+            <h3 className="font-serif font-semibold text-xl text-neutral-950">
+              Delete Category?
+            </h3>
+            <p className="mt-2 text-sm text-neutral-600">
+              Delete <strong className="text-neutral-900">{deleteTarget.name}</strong>? Any articles
+              in this category will be reassigned to a remaining category automatically.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-full border border-neutral-300 text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="px-5 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-sm font-semibold"
+              >
+                Delete Category
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

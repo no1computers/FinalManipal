@@ -46,7 +46,7 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [nextPassword, setNextPassword] = useState('');
-  const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     void currentUser;
@@ -60,9 +60,12 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
     try {
       const res = await adminCmsApi.updateSettings(settings);
       setSettings(res.settings);
-      setMessage('CMS & SEO defaults updated.');
+      setNotice({ type: 'ok', text: 'CMS & SEO defaults updated.' });
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Unable to save settings.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save settings.',
+      });
     }
   };
 
@@ -72,9 +75,12 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
       await authApi.changePassword({ currentPassword, newPassword: nextPassword });
       setCurrentPassword('');
       setNextPassword('');
-      setMessage('Your admin password has been updated.');
+      setNotice({ type: 'ok', text: 'Your admin password has been updated.' });
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Password update failed.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Password update failed.',
+      });
     }
   };
 
@@ -89,10 +95,21 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
         </p>
       </div>
 
-      {message && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-xs font-medium flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{message}</span>
+      {notice && (
+        <div
+          className={`px-4 py-3 rounded-xl text-xs font-medium flex items-center justify-between gap-2 border ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{notice.text}</span>
+          </span>
+          <button type="button" onClick={() => setNotice(null)} className="underline ml-4">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -167,16 +184,43 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
                 />
               </div>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Default Blog CTA Heading
+                </label>
+                <input
+                  type="text"
+                  value={settings.defaultBlogCtaHeading}
+                  onChange={(e) =>
+                    setSettings({ ...settings, defaultBlogCtaHeading: e.target.value })
+                  }
+                  className="w-full px-3 py-2 text-sm border border-neutral-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Default CTA Button Text
+                </label>
+                <input
+                  type="text"
+                  value={settings.defaultBlogCtaButton}
+                  onChange={(e) =>
+                    setSettings({ ...settings, defaultBlogCtaButton: e.target.value })
+                  }
+                  className="w-full px-3 py-2 text-sm border border-neutral-200 rounded-xl"
+                />
+              </div>
+            </div>
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                Default Blog CTA Heading
+                Default OG Image URL
               </label>
               <input
                 type="text"
-                value={settings.defaultBlogCtaHeading}
-                onChange={(e) =>
-                  setSettings({ ...settings, defaultBlogCtaHeading: e.target.value })
-                }
+                value={settings.defaultOgImage}
+                onChange={(e) => setSettings({ ...settings, defaultOgImage: e.target.value })}
+                placeholder="/assets/aistudio/image_b7777927.png"
                 className="w-full px-3 py-2 text-sm border border-neutral-200 rounded-xl"
               />
             </div>
@@ -285,9 +329,13 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
           </div>
           <button
             type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText(MIGRATION_SQL_PREVIEW);
-              setMessage('SQL migration copied to clipboard.');
+            onClick={async () => {
+              try {
+                await navigator.clipboard?.writeText(MIGRATION_SQL_PREVIEW);
+                setNotice({ type: 'ok', text: 'SQL migration copied to clipboard.' });
+              } catch {
+                setNotice({ type: 'err', text: 'Clipboard unavailable — select and copy SQL manually.' });
+              }
             }}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-neutral-300 text-xs font-semibold hover:bg-neutral-50"
           >

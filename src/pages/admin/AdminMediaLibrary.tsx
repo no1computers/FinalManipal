@@ -8,21 +8,55 @@ export function AdminMediaLibrary() {
   const [media, setMedia] = useState<MediaAsset[]>([]);
   const [alt, setAlt] = useState('');
   const [title, setTitle] = useState('');
-  const [message, setMessage] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<MediaAsset | null>(null);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const load = () => {
-    adminCmsApi.getMedia().then((r) => setMedia(r.media)).catch(() => {});
+    adminCmsApi
+      .getMedia()
+      .then((r) => setMedia(r.media))
+      .catch((err) =>
+        setNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to load media library.',
+        })
+      );
   };
 
   useEffect(() => {
     load();
   }, []);
 
+  const copyUrlSafely = async (url: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setNotice({ type: 'ok', text: `Copied URL: ${url}` });
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    const ta = document.createElement('textarea');
+    ta.value = url;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    setNotice(
+      ok
+        ? { type: 'ok', text: `Copied URL: ${url}` }
+        : { type: 'err', text: `Copy manually: ${url}` }
+    );
+  };
+
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;
     Array.from(files).forEach((file) => {
       if (file.size > 5 * 1024 * 1024) {
-        setMessage(`"${file.name}" exceeds the 5 MB limit.`);
+        setNotice({ type: 'err', text: `"${file.name}" exceeds the 5 MB limit.` });
         return;
       }
       const reader = new FileReader();
@@ -35,25 +69,34 @@ export function AdminMediaLibrary() {
             alt: alt || file.name.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
             title: title || file.name.replace(/\.[^.]+$/, ''),
           });
-          setMessage(`Uploaded ${file.name}.`);
+          setNotice({ type: 'ok', text: `Uploaded ${file.name}.` });
           setAlt('');
           setTitle('');
           load();
         } catch (err) {
-          setMessage(err instanceof Error ? err.message : 'Upload failed.');
+          setNotice({
+            type: 'err',
+            text: err instanceof Error ? err.message : 'Upload failed.',
+          });
         }
       };
       reader.readAsDataURL(file);
     });
   };
 
-  const handleDelete = async (id: string) => {
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await adminCmsApi.deleteMedia(id);
-      setMessage('Asset deleted.');
+      await adminCmsApi.deleteMedia(deleteTarget.id);
+      setNotice({ type: 'ok', text: `Deleted "${deleteTarget.title}".` });
+      setDeleteTarget(null);
       load();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Delete failed.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Delete failed.',
+      });
+      setDeleteTarget(null);
     }
   };
 
@@ -68,9 +111,18 @@ export function AdminMediaLibrary() {
         </p>
       </div>
 
-      {message && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-xl text-xs font-medium">
-          {message}
+      {notice && (
+        <div
+          className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="underline ml-4">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -111,44 +163,75 @@ export function AdminMediaLibrary() {
       </div>
 
       {/* Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-        {media.map((m) => (
-          <div
-            key={m.id}
-            className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden flex flex-col"
-          >
-            <div className="aspect-[16/10] bg-neutral-100 overflow-hidden">
-              <SafeImage src={m.url} alt={m.alt} className="w-full h-full object-cover" />
+      {media.length === 0 ? (
+        <div className="bg-white border border-neutral-200/80 rounded-2xl p-10 text-center text-sm text-neutral-500">
+          No media assets uploaded yet. Upload an image above to use in blog posts.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          {media.map((m) => (
+            <div
+              key={m.id}
+              className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden flex flex-col"
+            >
+              <div className="aspect-[16/10] bg-neutral-100 overflow-hidden">
+                <SafeImage src={m.url} alt={m.alt} className="w-full h-full object-cover" />
+              </div>
+              <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-neutral-950 truncate">{m.title}</div>
+                  <div className="text-xs text-neutral-500 line-clamp-2 mt-0.5">{m.alt}</div>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100">
+                  <button
+                    type="button"
+                    onClick={() => void copyUrlSafely(m.url)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-700 hover:text-[#D95212]"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copy URL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(m)}
+                    className="p-1.5 rounded-lg hover:bg-red-50 text-red-600"
+                    title="Delete Asset"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-              <div>
-                <div className="text-sm font-semibold text-neutral-950 truncate">{m.title}</div>
-                <div className="text-xs text-neutral-500 line-clamp-2 mt-0.5">{m.alt}</div>
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(m.url);
-                    setMessage(`Copied URL: ${m.url}`);
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-700 hover:text-[#D95212]"
-                >
-                  <Copy className="w-3.5 h-3.5" /> Copy URL
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDelete(m.id)}
-                  className="p-1.5 rounded-lg hover:bg-red-50 text-red-600"
-                  title="Delete Asset"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
+          ))}
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
+            <h3 className="font-serif font-semibold text-xl text-neutral-950">Delete Media Asset?</h3>
+            <p className="mt-2 text-sm text-neutral-600">
+              Permanently delete <strong className="text-neutral-900">{deleteTarget.title}</strong>? Any
+              articles embedding this file path will no longer display it.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-full border border-neutral-300 text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="px-5 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-sm font-semibold"
+              >
+                Delete Asset
+              </button>
             </div>
           </div>
-        ))}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

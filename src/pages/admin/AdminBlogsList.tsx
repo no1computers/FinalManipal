@@ -24,7 +24,7 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<BlogPost | null>(null);
-  const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadData = () => {
     setLoading(true);
@@ -40,7 +40,12 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
         setBlogs(bRes.blogs);
         setCategories(cRes.categories);
       })
-      .catch(() => {})
+      .catch((err) => {
+        setNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to load blog articles.',
+        });
+      })
       .finally(() => setLoading(false));
   };
 
@@ -52,20 +57,26 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
     const nextStatus = post.status === 'published' ? 'draft' : 'published';
     try {
       await adminCmsApi.updateBlogStatus(post.id, nextStatus);
-      setMessage(`"${post.title}" moved to ${nextStatus}.`);
+      setNotice({ type: 'ok', text: `"${post.title}" moved to ${nextStatus}.` });
       loadData();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Unable to update status.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to update status.',
+      });
     }
   };
 
   const handleDuplicate = async (post: BlogPost) => {
     try {
       const res = await adminCmsApi.duplicateBlog(post.id);
-      setMessage(`Duplicated as "${res.blog.title}".`);
+      setNotice({ type: 'ok', text: `Duplicated as "${res.blog.title}".` });
       loadData();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Duplicate failed.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Duplicate failed.',
+      });
     }
   };
 
@@ -73,11 +84,14 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
     if (!deleteTarget) return;
     try {
       await adminCmsApi.deleteBlog(deleteTarget.id);
-      setMessage(`Deleted "${deleteTarget.title}".`);
+      setNotice({ type: 'ok', text: `Deleted "${deleteTarget.title}".` });
       setDeleteTarget(null);
       loadData();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Delete failed.');
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Delete failed.',
+      });
     }
   };
 
@@ -102,10 +116,16 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
         </button>
       </div>
 
-      {message && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between">
-          <span>{message}</span>
-          <button type="button" onClick={() => setMessage('')} className="underline">
+      {notice && (
+        <div
+          className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="underline">
             Dismiss
           </button>
         </div>

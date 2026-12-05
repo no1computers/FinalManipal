@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { RankingsSection } from './components/RankingsSection';
@@ -14,27 +14,65 @@ import { AdmissionProcessSection } from './components/AdmissionProcessSection';
 import { FaqAndBlogsSection } from './components/FaqAndBlogsSection';
 import { CounsellorAndFooter } from './components/CounsellorAndFooter';
 import { FloatingChatWidgets } from './components/FloatingChatWidgets';
-import {
-  ApplicationModal,
-  CourseDetailModal,
-  CourseFinderModal,
-  ImmersionModal,
-  PlacementModal,
-  SearchModal,
-} from './components/Modals';
-import { BlogsPage } from './pages/BlogsPage';
-import { BlogPostPage } from './pages/BlogPostPage';
-import { CourseDetailPage } from './pages/CourseDetailPage';
-import { AdminAuthPage } from './pages/admin/AdminAuthPage';
-import { AdminLayout, AdminSection } from './pages/admin/AdminLayout';
-import { AdminDashboard } from './pages/admin/AdminDashboard';
-import { AdminBlogsList } from './pages/admin/AdminBlogsList';
-import { AdminBlogEditor } from './pages/admin/AdminBlogEditor';
-import { AdminCategories } from './pages/admin/AdminCategories';
-import { AdminAuthors } from './pages/admin/AdminAuthors';
-import { AdminMediaLibrary } from './pages/admin/AdminMediaLibrary';
-import { AdminLeads } from './pages/admin/AdminLeads';
-import { AdminSettings } from './pages/admin/AdminSettings';
+import type { AdminSection } from './pages/admin/AdminLayout';
+
+const ApplicationModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.ApplicationModal }))
+);
+const CourseDetailModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.CourseDetailModal }))
+);
+const CourseFinderModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.CourseFinderModal }))
+);
+const ImmersionModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.ImmersionModal }))
+);
+const PlacementModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.PlacementModal }))
+);
+const SearchModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.SearchModal }))
+);
+const BlogsPage = lazy(() =>
+  import('./pages/BlogsPage').then((m) => ({ default: m.BlogsPage }))
+);
+const BlogPostPage = lazy(() =>
+  import('./pages/BlogPostPage').then((m) => ({ default: m.BlogPostPage }))
+);
+const CourseDetailPage = lazy(() =>
+  import('./pages/CourseDetailPage').then((m) => ({ default: m.CourseDetailPage }))
+);
+const AdminAuthPage = lazy(() =>
+  import('./pages/admin/AdminAuthPage').then((m) => ({ default: m.AdminAuthPage }))
+);
+const AdminLayout = lazy(() =>
+  import('./pages/admin/AdminLayout').then((m) => ({ default: m.AdminLayout }))
+);
+const AdminDashboard = lazy(() =>
+  import('./pages/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const AdminBlogsList = lazy(() =>
+  import('./pages/admin/AdminBlogsList').then((m) => ({ default: m.AdminBlogsList }))
+);
+const AdminBlogEditor = lazy(() =>
+  import('./pages/admin/AdminBlogEditor').then((m) => ({ default: m.AdminBlogEditor }))
+);
+const AdminCategories = lazy(() =>
+  import('./pages/admin/AdminCategories').then((m) => ({ default: m.AdminCategories }))
+);
+const AdminAuthors = lazy(() =>
+  import('./pages/admin/AdminAuthors').then((m) => ({ default: m.AdminAuthors }))
+);
+const AdminMediaLibrary = lazy(() =>
+  import('./pages/admin/AdminMediaLibrary').then((m) => ({ default: m.AdminMediaLibrary }))
+);
+const AdminLeads = lazy(() =>
+  import('./pages/admin/AdminLeads').then((m) => ({ default: m.AdminLeads }))
+);
+const AdminSettings = lazy(() =>
+  import('./pages/admin/AdminSettings').then((m) => ({ default: m.AdminSettings }))
+);
 import { authApi, publicCmsApi, setInMemoryAuthToken } from './services/cmsApi';
 import { useDocumentSeo } from './hooks/useDocumentSeo';
 import type { AdminUserPublic, BlogPost, LeadSourceType } from './types/cms';
@@ -213,16 +251,42 @@ export default function App() {
   }, [isAdminRoute, isNotFoundRoute, normalizedPath]);
 
   // Route-scoped SEO metadata (BlogsPage & BlogPostPage manage their own SEO when mounted)
-  const homeSeo = useMemo(
-    () => ({
+  const homeSeo = useMemo(() => {
+    const siteOrigin =
+      typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
+    return {
       title: 'Online Manipal — UGC-Entitled Online Degrees & Courses',
       description:
         'Explore UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and executive certifications from Manipal universities (MAHE, MUJ, SMU).',
+      canonical: `${siteOrigin}/`,
       robots: 'index,follow',
+      ogImage: '/assets/aistudio/image_b7777927.png',
       ogType: 'website' as const,
-    }),
-    []
-  );
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'EducationalOrganization',
+          name: 'Online Manipal',
+          url: `${siteOrigin}/`,
+          logo: `${siteOrigin}/assets/aistudio/image_b7777927.png`,
+          description:
+            'UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and certifications from MAHE, Manipal University Jaipur (MUJ), and Sikkim Manipal University (SMU).',
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'FAQPage',
+          mainEntity: FAQS.slice(0, 6).map((f) => ({
+            '@type': 'Question',
+            name: f.question,
+            acceptedAnswer: {
+              '@type': 'Answer',
+              text: f.answer,
+            },
+          })),
+        },
+      ],
+    };
+  }, []);
   const notFoundSeo = useMemo(
     () => ({
       title: 'Page Not Found — Online Manipal',
@@ -320,17 +384,25 @@ export default function App() {
 
     if (!adminUser) {
       return (
-        <AdminAuthPage
-          hasAdmin={hasAdmin}
-          onAuthenticated={(u) => {
-            setAdminUser(u);
-            setHasAdmin(true);
-            if (normalizedPath === '/admin/login') {
-              navigate('/admin/');
-            }
-          }}
-          onNavigateHome={() => navigate('/')}
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-neutral-100 flex items-center justify-center text-sm text-neutral-600">
+              Loading Online Manipal Admin...
+            </div>
+          }
+        >
+          <AdminAuthPage
+            hasAdmin={hasAdmin}
+            onAuthenticated={(u) => {
+              setAdminUser(u);
+              setHasAdmin(true);
+              if (normalizedPath === '/admin/login') {
+                navigate('/admin/');
+              }
+            }}
+            onNavigateHome={() => navigate('/')}
+          />
+        </Suspense>
       );
     }
 
@@ -347,13 +419,15 @@ export default function App() {
             onSelectCourse={openCourseDetail}
             onNavigate={navigate}
           />
-          <BlogPostPage
-            previewId={previewId}
-            onNavigate={navigate}
-            onOpenApplyWithBlog={(title, slug) =>
-              handleOpenApply(undefined, undefined, { title, slug })
-            }
-          />
+          <Suspense fallback={<div className="pt-32 pb-20 text-center text-sm text-neutral-500">Loading preview...</div>}>
+            <BlogPostPage
+              previewId={previewId}
+              onNavigate={navigate}
+              onOpenApplyWithBlog={(title, slug) =>
+                handleOpenApply(undefined, undefined, { title, slug })
+              }
+            />
+          </Suspense>
         </div>
       );
     }
@@ -380,23 +454,31 @@ export default function App() {
     };
 
     return (
-      <AdminLayout
-        user={adminUser}
-        activeSection={activeSection}
-        onNavigate={navigate}
-        onLogout={handleLogout}
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-neutral-100 flex items-center justify-center text-sm text-neutral-600">
+            Loading workspace...
+          </div>
+        }
       >
-        {activeSection === 'dashboard' && <AdminDashboard onNavigate={navigate} />}
-        {activeSection === 'blogs' && <AdminBlogsList onNavigate={navigate} />}
-        {activeSection === 'editor' && (
-          <AdminBlogEditor key={editBlogId || 'new-blog'} blogId={editBlogId} onNavigate={navigate} />
-        )}
-        {activeSection === 'categories' && <AdminCategories />}
-        {activeSection === 'authors' && <AdminAuthors />}
-        {activeSection === 'media' && <AdminMediaLibrary />}
-        {activeSection === 'leads' && <AdminLeads />}
-        {activeSection === 'settings' && <AdminSettings currentUser={adminUser} />}
-      </AdminLayout>
+        <AdminLayout
+          user={adminUser}
+          activeSection={activeSection}
+          onNavigate={navigate}
+          onLogout={handleLogout}
+        >
+          {activeSection === 'dashboard' && <AdminDashboard onNavigate={navigate} />}
+          {activeSection === 'blogs' && <AdminBlogsList onNavigate={navigate} />}
+          {activeSection === 'editor' && (
+            <AdminBlogEditor key={editBlogId || 'new-blog'} blogId={editBlogId} onNavigate={navigate} />
+          )}
+          {activeSection === 'categories' && <AdminCategories />}
+          {activeSection === 'authors' && <AdminAuthors />}
+          {activeSection === 'media' && <AdminMediaLibrary />}
+          {activeSection === 'leads' && <AdminLeads />}
+          {activeSection === 'settings' && <AdminSettings currentUser={adminUser} />}
+        </AdminLayout>
+      </Suspense>
     );
   }
 
@@ -425,29 +507,35 @@ export default function App() {
 
       {isCourseDetailRoute && courseDetailSlug ? (
         <main>
-          <CourseDetailPage
-            courseId={courseDetailSlug}
-            onNavigate={navigate}
-            onOpenApply={(course) => handleOpenApply(course)}
-          />
+          <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading course details...</div>}>
+            <CourseDetailPage
+              courseId={courseDetailSlug}
+              onNavigate={navigate}
+              onOpenApply={(course) => handleOpenApply(course)}
+            />
+          </Suspense>
         </main>
       ) : isBlogsListRoute || isBlogCategoryRoute ? (
         <main>
-          <BlogsPage
-            initialCategorySlug={categorySlug || 'all'}
-            onNavigate={navigate}
-            onOpenApply={() => handleOpenApply()}
-          />
+          <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading articles...</div>}>
+            <BlogsPage
+              initialCategorySlug={categorySlug || 'all'}
+              onNavigate={navigate}
+              onOpenApply={() => handleOpenApply()}
+            />
+          </Suspense>
         </main>
       ) : isBlogDetailRoute && blogSlug ? (
         <main>
-          <BlogPostPage
-            slug={blogSlug}
-            onNavigate={navigate}
-            onOpenApplyWithBlog={(title, slug) =>
-              handleOpenApply(undefined, undefined, { title, slug })
-            }
-          />
+          <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading article...</div>}>
+            <BlogPostPage
+              slug={blogSlug}
+              onNavigate={navigate}
+              onOpenApplyWithBlog={(title, slug) =>
+                handleOpenApply(undefined, undefined, { title, slug })
+              }
+            />
+          </Suspense>
         </main>
       ) : isNotFoundRoute ? (
         <main className="pt-36 pb-24 px-4 text-center max-w-xl mx-auto">
@@ -536,49 +624,63 @@ export default function App() {
         leadSourceBlogSlug={blogSlug}
       />
 
-      {/* Interactive Overlays */}
-      <ApplicationModal
-        isOpen={applyModalOpen}
-        preselectedCourse={applyPreselectCourse}
-        preselectedSpecialization={applyPreselectSpec}
-        sourceType={applySourceType}
-        sourceBlogTitle={applyBlogTitle}
-        sourceBlogSlug={applyBlogSlug}
-        onClose={() => setApplyModalOpen(false)}
-      />
+      {/* Interactive Overlays (Code-Split On Demand) */}
+      <Suspense fallback={null}>
+        {applyModalOpen && (
+          <ApplicationModal
+            isOpen={applyModalOpen}
+            preselectedCourse={applyPreselectCourse}
+            preselectedSpecialization={applyPreselectSpec}
+            sourceType={applySourceType}
+            sourceBlogTitle={applyBlogTitle}
+            sourceBlogSlug={applyBlogSlug}
+            onClose={() => setApplyModalOpen(false)}
+          />
+        )}
 
-      <CourseDetailModal
-        course={selectedCourseDetail}
-        onClose={() => setSelectedCourseDetail(null)}
-        onApply={(course) => {
-          setSelectedCourseDetail(null);
-          handleOpenApply(course);
-        }}
-      />
+        {selectedCourseDetail && (
+          <CourseDetailModal
+            course={selectedCourseDetail}
+            onClose={() => setSelectedCourseDetail(null)}
+            onApply={(course) => {
+              setSelectedCourseDetail(null);
+              handleOpenApply(course);
+            }}
+          />
+        )}
 
-      <CourseFinderModal
-        isOpen={quizOpen}
-        onClose={() => setQuizOpen(false)}
-        onSelectCourse={openCourseDetail}
-        onApplyCourse={(course) => handleOpenApply(course)}
-      />
+        {quizOpen && (
+          <CourseFinderModal
+            isOpen={quizOpen}
+            onClose={() => setQuizOpen(false)}
+            onSelectCourse={openCourseDetail}
+            onApplyCourse={(course) => handleOpenApply(course)}
+          />
+        )}
 
-      <SearchModal
-        isOpen={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        onSelectCourse={openCourseDetail}
-        onSelectSpecialization={handleSelectSpecialization}
-        onSelectBlog={(slug) => navigate(`/blogs/${slug}/`)}
-        liveBlogs={publishedBlogs}
-      />
+        {searchOpen && (
+          <SearchModal
+            isOpen={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            onSelectCourse={openCourseDetail}
+            onSelectSpecialization={handleSelectSpecialization}
+            onSelectBlog={(slug) => navigate(`/blogs/${slug}/`)}
+            liveBlogs={publishedBlogs}
+          />
+        )}
 
-      <ImmersionModal moment={selectedImmersion} onClose={() => setSelectedImmersion(null)} />
+        {selectedImmersion && (
+          <ImmersionModal moment={selectedImmersion} onClose={() => setSelectedImmersion(null)} />
+        )}
 
-      <PlacementModal
-        isOpen={placementModalOpen}
-        onClose={() => setPlacementModalOpen(false)}
-        onApplyClick={() => handleOpenApply()}
-      />
+        {placementModalOpen && (
+          <PlacementModal
+            isOpen={placementModalOpen}
+            onClose={() => setPlacementModalOpen(false)}
+            onApplyClick={() => handleOpenApply()}
+          />
+        )}
+      </Suspense>
 
       <FloatingChatWidgets />
     </div>

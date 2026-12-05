@@ -13,6 +13,7 @@ export function ManipalLogo({ compact = false }: { compact?: boolean }) {
           src="/assets/aistudio/image_b7777927.png"
           alt="Manipal University Emblem"
           referrerPolicy="no-referrer"
+          decoding="async"
           className="w-full h-full object-cover object-[50%_72%] scale-[1.08] mix-blend-multiply"
         />
       </span>
@@ -38,6 +39,8 @@ export function SafeImage({
   alt,
   className = '',
   fallbackTitle,
+  loading = 'lazy',
+  decoding = 'async',
   ...props
 }: SafeImageProps) {
   const [errored, setErrored] = useState(false);
@@ -62,6 +65,8 @@ export function SafeImage({
       src={src}
       alt={alt}
       referrerPolicy="no-referrer"
+      loading={loading}
+      decoding={decoding}
       onError={() => setErrored(true)}
       className={className}
       {...props}

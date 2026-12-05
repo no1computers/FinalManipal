@@ -114,13 +114,34 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
       adminCmsApi.getCategories(),
       adminCmsApi.getAuthors(),
       adminCmsApi.getMedia(),
+      adminCmsApi.getSettings(),
     ])
-      .then(([cRes, aRes, mRes]) => {
+      .then(([cRes, aRes, mRes, sRes]) => {
         setCategories(cRes.categories);
         setAuthors(aRes.authors);
         setMediaAssets(mRes.media);
         if (!blogId) {
           if (cRes.categories[0]) setCategoryId((prev) => prev || cRes.categories[0].id);
+          if (aRes.authors[0]) setAuthorId((prev) => prev || aRes.authors[0].id);
+          if (sRes?.settings) {
+            setCtaHeading((prev) =>
+              prev === 'Apply for Online Manipal' && sRes.settings.defaultBlogCtaHeading
+                ? sRes.settings.defaultBlogCtaHeading
+                : prev
+            );
+            setCtaDescription((prev) =>
+              prev ===
+                'Get fee structure, curriculum brochure & scholarship eligibility from our admissions team.' &&
+              sRes.settings.defaultBlogCtaDescription
+                ? sRes.settings.defaultBlogCtaDescription
+                : prev
+            );
+            setCtaButtonText((prev) =>
+              prev === 'Apply Now' && sRes.settings.defaultBlogCtaButton
+                ? sRes.settings.defaultBlogCtaButton
+                : prev
+            );
+          }
         }
       })
       .catch(() => {});
@@ -174,6 +195,17 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
       })
       .finally(() => setLoading(false));
   }, [blogId]);
+
+  // Restore extra category checkboxes from tags if any tag matches an existing category
+  useEffect(() => {
+    if (!categories.length || !tagsList.length) return;
+    const matchedIds = categories
+      .filter((c) => c.id !== categoryId && tagsList.includes(c.name))
+      .map((c) => c.id);
+    if (matchedIds.length > 0) {
+      setSelectedExtraCatIds((prev) => Array.from(new Set([...prev, ...matchedIds])));
+    }
+  }, [categories, categoryId, tagsList]);
 
   const handleTitleChange = (val: string) => {
     setTitle(val);
@@ -291,17 +323,29 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
 
   const saveArticle = async (overrideStatus?: BlogStatus) => {
     const targetStatus = overrideStatus ?? status;
-    if (!title.trim()) {
-      setNotice({ type: 'err', text: 'Blog Title (H1) is required.' });
+    if (title.trim().length < 3) {
+      setNotice({ type: 'err', text: 'Blog Title (H1) must be at least 3 characters.' });
       return;
     }
     const finalSlug = slugify(slug || title);
-    if (!finalSlug) {
-      setNotice({ type: 'err', text: 'Please enter a valid URL slug.' });
+    if (!finalSlug || finalSlug.length < 2) {
+      setNotice({ type: 'err', text: 'Please enter a valid URL slug (at least 2 characters).' });
       return;
     }
-    if (!contentHtml.trim()) {
+    const plainBody = contentHtml.replace(/<[^>]+>/g, ' ').trim();
+    const hasEmbedded = /data-cms-block=/i.test(contentHtml) || /<img\b/i.test(contentHtml);
+    if (!plainBody && !hasEmbedded) {
       setNotice({ type: 'err', text: 'Please add blog content before saving.' });
+      return;
+    }
+    if (
+      canonicalUrl.trim() &&
+      !/^(https?:\/\/|\/(?![/\\]))/i.test(canonicalUrl.trim())
+    ) {
+      setNotice({
+        type: 'err',
+        text: 'Canonical URL must start with https://, http://, or a safe /path.',
+      });
       return;
     }
     if (targetStatus === 'scheduled' && !scheduledAt) {
@@ -676,9 +720,9 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                   sourceBlogSlug={slug}
                   onOpenMediaPicker={(cb) => setMediaModalCallback(() => cb)}
                   onLeadFormCreated={({ headline, subtext, buttonText }) => {
-                    setCtaHeading(headline);
-                    setCtaDescription(subtext);
-                    setCtaButtonText(buttonText);
+                    setCtaHeading((prev) => (prev.trim() ? prev : headline));
+                    setCtaDescription((prev) => (prev.trim() ? prev : subtext));
+                    setCtaButtonText((prev) => (prev.trim() ? prev : buttonText));
                   }}
                   onInsertFaqSection={() => {
                     setFaqs((prev) => [
@@ -930,7 +974,10 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                   <input
                     type="text"
                     value={focusKeyword}
-                    onChange={(e) => setFocusKeyword(e.target.value)}
+                    onChange={(e) => {
+                      setFocusKeyword(e.target.value);
+                      setPrimaryKeyword(e.target.value);
+                    }}
                     placeholder="e.g. online MBA course 2025"
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
                   />
@@ -944,7 +991,10 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                   <input
                     type="text"
                     value={primaryKeyword}
-                    onChange={(e) => setPrimaryKeyword(e.target.value)}
+                    onChange={(e) => {
+                      setPrimaryKeyword(e.target.value);
+                      setFocusKeyword(e.target.value);
+                    }}
                     placeholder="Primary target keyword"
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
                   />
@@ -981,7 +1031,7 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                         Google SERP Preview
                       </div>
                       <div className="text-[11px] text-emerald-700 truncate">
-                        https://www.onlinemanipal.com/blogs/{slug || 'article-slug'}/
+                        {(typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online')}/blogs/{slug || 'article-slug'}/
                       </div>
                       <div className="text-sm font-medium text-[#1a0dab] line-clamp-1 mt-0.5">
                         {metaTitle || title || 'Online Manipal Article Title'}
@@ -1116,42 +1166,56 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
               </div>
               <div className="p-5 space-y-2.5">
                 {categories.map((cat) => {
-                  const isChecked =
-                    categoryId === cat.id || selectedExtraCatIds.includes(cat.id);
+                  const isPrimary = categoryId === cat.id;
+                  const isChecked = isPrimary || selectedExtraCatIds.includes(cat.id);
                   return (
                     <label
                       key={cat.id}
-                      className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl border cursor-pointer transition-colors ${
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border cursor-pointer transition-colors ${
                         isChecked
                           ? 'border-slate-400 bg-slate-50/70'
                           : 'border-slate-200 bg-white hover:bg-slate-50'
                       }`}
                     >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            if (!categoryId) {
-                              setCategoryId(cat.id);
-                            } else if (categoryId !== cat.id) {
-                              setCategoryId(cat.id);
-                              setSelectedExtraCatIds((prev) =>
-                                prev.includes(cat.id) ? prev : [...prev, cat.id]
-                              );
+                      <span className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              if (!categoryId) {
+                                setCategoryId(cat.id);
+                              } else if (categoryId !== cat.id) {
+                                setSelectedExtraCatIds((prev) =>
+                                  prev.includes(cat.id) ? prev : [...prev, cat.id]
+                                );
+                              }
+                            } else {
+                              if (isPrimary) {
+                                const nextPrimary =
+                                  selectedExtraCatIds.find((id) => id !== cat.id) || '';
+                                setCategoryId(nextPrimary);
+                                setSelectedExtraCatIds((prev) =>
+                                  prev.filter((id) => id !== cat.id && id !== nextPrimary)
+                                );
+                              } else {
+                                setSelectedExtraCatIds((prev) =>
+                                  prev.filter((id) => id !== cat.id)
+                                );
+                              }
                             }
-                          } else {
-                            setSelectedExtraCatIds((prev) => prev.filter((id) => id !== cat.id));
-                            if (categoryId === cat.id) {
-                              const nextPrimary =
-                                selectedExtraCatIds.find((id) => id !== cat.id) || '';
-                              setCategoryId(nextPrimary);
-                            }
-                          }
-                        }}
-                        className="w-4 h-4 rounded border-slate-300 accent-[#DC2626]"
-                      />
-                      <span className="text-sm text-slate-800 font-medium">{cat.name}</span>
+                          }}
+                          className="w-4 h-4 rounded border-slate-300 accent-[#DC2626] shrink-0"
+                        />
+                        <span className="text-sm text-slate-800 font-medium truncate">
+                          {cat.name}
+                        </span>
+                      </span>
+                      {isPrimary && (
+                        <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded bg-red-50 text-[#DC2626] shrink-0">
+                          Primary
+                        </span>
+                      )}
                     </label>
                   );
                 })}
@@ -1409,31 +1473,49 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="py-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-4">
-              {mediaAssets.map((m) => (
+            {mediaAssets.length === 0 ? (
+              <div className="py-12 text-center space-y-3">
+                <p className="text-sm text-slate-500">
+                  No images uploaded to your Media Library yet.
+                </p>
                 <button
-                  key={m.id}
                   type="button"
                   onClick={() => {
-                    mediaModalCallback(m.url, m.alt);
                     setMediaModalCallback(null);
+                    featuredFileInputRef.current?.click();
                   }}
-                  className="group text-left border border-slate-200 rounded-xl overflow-hidden hover:border-[#DC2626] transition-colors"
+                  className="px-4 py-2 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold"
                 >
-                  <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
-                    <SafeImage
-                      src={m.url}
-                      alt={m.alt}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                    />
-                  </div>
-                  <div className="p-2.5">
-                    <div className="text-xs font-semibold text-slate-900 truncate">{m.title}</div>
-                    <div className="text-[11px] text-slate-500 truncate">{m.alt}</div>
-                  </div>
+                  Upload Image Now
                 </button>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div className="py-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-4">
+                {mediaAssets.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      mediaModalCallback(m.url, m.alt);
+                      setMediaModalCallback(null);
+                    }}
+                    className="group text-left border border-slate-200 rounded-xl overflow-hidden hover:border-[#DC2626] transition-colors"
+                  >
+                    <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                      <SafeImage
+                        src={m.url}
+                        alt={m.alt}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                      />
+                    </div>
+                    <div className="p-2.5">
+                      <div className="text-xs font-semibold text-slate-900 truncate">{m.title}</div>
+                      <div className="text-[11px] text-slate-500 truncate">{m.alt}</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

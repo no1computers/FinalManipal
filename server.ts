@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import dotenv from 'dotenv';
@@ -335,6 +336,325 @@ function xmlEscape(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function htmlAttrEscape(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function resolveRouteSeo(req: Request) {
+  const origin = getBaseOrigin(req);
+  const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
+  const defaultImg = `${origin}/assets/aistudio/image_b7777927.png`;
+
+  if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
+    return {
+      title: 'Online Manipal CMS — Editorial & Leads Admin',
+      description: 'Protected Online Manipal CMS administration dashboard.',
+      canonical: `${origin}${cleanPath}`,
+      robots: 'noindex,nofollow',
+      ogType: 'website',
+      ogImage: defaultImg,
+      jsonLd: [] as Array<Record<string, unknown>>,
+    };
+  }
+
+  if (cleanPath.startsWith('/courses/') && cleanPath.length > '/courses/'.length) {
+    const courseSlug = decodeURIComponent(cleanPath.slice('/courses/'.length)).toLowerCase();
+    const course = COURSES.find((c) => c.id.toLowerCase() === courseSlug);
+    if (course) {
+      const numericFee = Number(course.feeInr.replace(/[^\d]/g, '')) || undefined;
+      const ogImg = course.image.startsWith('http') ? course.image : `${origin}${course.image}`;
+      return {
+        title: `${course.shortTag} — ${course.title} (${course.universityId}) | Online Manipal`,
+        description: `${course.overview} Duration: ${course.duration}. Fee: ${course.feeInr}. ${course.accreditation}. Apply online now.`,
+        canonical: `${origin}/courses/${course.id}`,
+        robots: 'index,follow',
+        ogType: 'website',
+        ogImage: ogImg,
+        jsonLd: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'Course',
+            name: `${course.shortTag} — ${course.title}`,
+            description: course.overview,
+            provider: {
+              '@type': 'EducationalOrganization',
+              name: course.universityName,
+              sameAs: origin,
+            },
+            educationalCredentialAwarded: course.title,
+            timeRequired: course.duration,
+            offers: {
+              '@type': 'Offer',
+              category: course.category,
+              priceCurrency: 'INR',
+              price: numericFee,
+            },
+          },
+          {
+            '@context': 'https://schema.org',
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+              { '@type': 'ListItem', position: 2, name: 'Courses', item: `${origin}/#courses` },
+              {
+                '@type': 'ListItem',
+                position: 3,
+                name: `${course.shortTag} (${course.universityId})`,
+                item: `${origin}/courses/${course.id}`,
+              },
+            ],
+          },
+        ],
+      };
+    }
+  }
+
+  if (cleanPath === '/blogs') {
+    return {
+      title: 'Online Manipal Blogs — Career Guides, Rankings & Degree Insights',
+      description:
+        'Explore expert guides on UGC-entitled Online MBA, MCA, MSc, BBA, BCA, BCom degrees, NIRF rankings, AI careers, and admission advice from Online Manipal.',
+      canonical: `${origin}/blogs/`,
+      robots: 'index,follow',
+      ogType: 'website',
+      ogImage: defaultImg,
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+            { '@type': 'ListItem', position: 2, name: 'Blogs', item: `${origin}/blogs/` },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (cleanPath.startsWith('/blogs/category/') && cleanPath.length > '/blogs/category/'.length) {
+    const catSlug = decodeURIComponent(cleanPath.slice('/blogs/category/'.length)).toLowerCase();
+    const db = readDb();
+    const cat = db.categories.find((c) => c.slug.toLowerCase() === catSlug);
+    if (cat) {
+      return {
+        title: `${cat.name} Blogs — Online Manipal Career & Degree Insights`,
+        description:
+          cat.description ||
+          'Explore expert guides on UGC-entitled Online MBA, MCA, MSc, BBA, BCA, BCom degrees, rankings, and career updates.',
+        canonical: `${origin}/blogs/category/${cat.slug}/`,
+        robots: 'index,follow',
+        ogType: 'website',
+        ogImage: defaultImg,
+        jsonLd: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+              { '@type': 'ListItem', position: 2, name: 'Blogs', item: `${origin}/blogs/` },
+              {
+                '@type': 'ListItem',
+                position: 3,
+                name: cat.name,
+                item: `${origin}/blogs/category/${cat.slug}/`,
+              },
+            ],
+          },
+        ],
+      };
+    }
+  }
+
+  if (
+    (cleanPath.startsWith('/blogs/') && cleanPath.length > '/blogs/'.length) ||
+    (cleanPath.startsWith('/blog/') && cleanPath.length > '/blog/'.length)
+  ) {
+    const blogSlug = decodeURIComponent(
+      cleanPath.startsWith('/blogs/') ? cleanPath.slice('/blogs/'.length) : cleanPath.slice('/blog/'.length)
+    ).toLowerCase();
+    const db = readDb();
+    promoteDueScheduledBlogs(db);
+    const post = db.blogs.find((b) => b.slug.toLowerCase() === blogSlug && b.status === 'published');
+    if (post) {
+      const canonical = post.canonicalUrl?.trim() || `${origin}/blogs/${post.slug}/`;
+      const imgRaw = post.ogImage || post.featuredImage;
+      const ogImg = imgRaw
+        ? imgRaw.startsWith('http')
+          ? imgRaw
+          : `${origin}${imgRaw.startsWith('/') ? '' : '/'}${imgRaw}`
+        : defaultImg;
+      return {
+        title: post.metaTitle || post.title,
+        description: post.metaDescription || post.excerpt,
+        canonical,
+        robots: post.robots || 'index,follow',
+        ogType: 'article',
+        ogImage: ogImg,
+        jsonLd: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'BlogPosting',
+            headline: post.metaTitle || post.title,
+            description: post.metaDescription || post.excerpt,
+            image: ogImg,
+            datePublished: post.publishedAt || post.createdAt,
+            dateModified: post.updatedAt,
+            author: { '@type': 'Person', name: post.authorName },
+            publisher: { '@type': 'Organization', name: 'Online Manipal' },
+            mainEntityOfPage: canonical,
+          },
+        ],
+      };
+    }
+  }
+
+  return {
+    title: 'Online Manipal — UGC-Entitled Online Degrees & Courses',
+    description:
+      'Explore UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and executive certifications from Manipal universities (MAHE, MUJ, SMU).',
+    canonical: cleanPath === '/' ? `${origin}/` : `${origin}${cleanPath}`,
+    robots: cleanPath === '/' ? 'index,follow' : 'noindex,nofollow',
+    ogType: 'website',
+    ogImage: defaultImg,
+    jsonLd: [
+      {
+        '@context': 'https://schema.org',
+        '@type': 'EducationalOrganization',
+        name: 'Online Manipal',
+        url: `${origin}/`,
+        logo: defaultImg,
+        description:
+          'UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and certifications from MAHE, Manipal University Jaipur (MUJ), and Sikkim Manipal University (SMU).',
+      },
+    ],
+  };
+}
+
+function injectRouteSeoHtml(html: string, req: Request): string {
+  const seo = resolveRouteSeo(req);
+  const escTitle = htmlAttrEscape(seo.title);
+  const escDesc = htmlAttrEscape(seo.description);
+  const escCanon = htmlAttrEscape(seo.canonical);
+  const escRobots = htmlAttrEscape(seo.robots);
+  const escOgType = htmlAttrEscape(seo.ogType);
+  const escOgImg = htmlAttrEscape(seo.ogImage);
+
+  let out = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escTitle}</title>`)
+    .replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, `<meta name="description" content="${escDesc}" />`)
+    .replace(/<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i, `<meta name="robots" content="${escRobots}" />`)
+    .replace(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${escCanon}" />`)
+    .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${escTitle}" />`)
+    .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:description" content="${escDesc}" />`)
+    .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:type" content="${escOgType}" />`)
+    .replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:url" content="${escCanon}" />`)
+    .replace(/<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:image" content="${escOgImg}" />`)
+    .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:title" content="${escTitle}" />`)
+    .replace(/<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:description" content="${escDesc}" />`)
+    .replace(/<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:image" content="${escOgImg}" />`);
+
+  if (seo.jsonLd.length > 0) {
+    const jsonLdScripts = seo.jsonLd
+      .map(
+        (obj) =>
+          `<script type="application/ld+json" data-cms-jsonld="true">${JSON.stringify(obj).replace(
+            /<\/script/gi,
+            '<\\/script'
+          )}</script>`
+      )
+      .join('\n    ');
+    out = out.replace(
+      /<script\s+type="application\/ld\+json"\s+data-cms-jsonld="true">[\s\S]*?<\/script>/i,
+      jsonLdScripts
+    );
+  }
+  return out;
+}
+
+const COMPRESSIBLE_CONTENT_TYPE =
+  /^(text\/|application\/(javascript|x-javascript|json|xml|rss\+xml|atom\+xml)|image\/svg\+xml)/i;
+
+function gzipMiddleware(req: Request, res: Response, next: NextFunction): void {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    next();
+    return;
+  }
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!/\bgzip\b/i.test(acceptEncoding)) {
+    next();
+    return;
+  }
+
+  let decided = false;
+  let gzip: zlib.Gzip | null = null;
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  function decide() {
+    if (decided) return;
+    decided = true;
+    const status = res.statusCode;
+    const existingEnc = res.getHeader('Content-Encoding');
+    const ctype = String(res.getHeader('Content-Type') || '');
+    const clenHeader = res.getHeader('Content-Length');
+    const clen = typeof clenHeader === 'number' ? clenHeader : Number(clenHeader);
+
+    const canCompress =
+      !existingEnc &&
+      status !== 204 &&
+      status !== 304 &&
+      COMPRESSIBLE_CONTENT_TYPE.test(ctype) &&
+      (Number.isNaN(clen) || clen === 0 || clen >= 1024);
+
+    if (!canCompress) return;
+
+    res.removeHeader('Content-Length');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+
+    const stream = zlib.createGzip({ level: 6 });
+    gzip = stream;
+    stream.on('data', (chunk: Buffer) => {
+      origWrite(chunk);
+    });
+    stream.on('end', () => {
+      origEnd();
+    });
+    stream.on('error', () => {
+      gzip = null;
+    });
+  }
+
+  res.write = ((chunk: unknown, encodingOrCb?: unknown, cb?: unknown) => {
+    decide();
+    if (gzip) {
+      return gzip.write(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
+    }
+    return origWrite(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
+  }) as typeof res.write;
+
+  res.end = ((chunk?: unknown, encodingOrCb?: unknown, cb?: unknown) => {
+    decide();
+    if (gzip) {
+      if (typeof chunk === 'function') {
+        gzip.end(chunk as () => void);
+      } else if (chunk !== undefined) {
+        gzip.end(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
+      } else {
+        gzip.end();
+      }
+      return res;
+    }
+    return origEnd(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
+  }) as typeof res.end;
+
+  next();
+}
+
 const blogUpsertSchema = z.object({
   title: z.string().trim().min(3, 'Title must be at least 3 characters').max(220),
   slug: z.string().trim().min(2).max(140),
@@ -391,6 +711,8 @@ const blogUpsertSchema = z.object({
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(gzipMiddleware);
   app.use(express.json({ limit: '8mb' }));
 
   app.use((req, res, next) => {
@@ -398,11 +720,19 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (req.path.startsWith('/api') || req.path.startsWith('/admin')) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    } else if (
+      req.path.startsWith('/assets/') ||
+      req.path.startsWith('/src/assets/') ||
+      req.path === '/favicon.png' ||
+      req.path === '/favicon.ico' ||
+      req.path === '/apple-touch-icon.png'
+    ) {
+      res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     }
     next();
   });
 
-  app.use('/uploads/media', express.static(UPLOAD_ROOT));
+  app.use('/uploads/media', express.static(UPLOAD_ROOT, { maxAge: '7d' }));
 
   // Health
   app.get('/api/health', (_req, res) => {
@@ -1749,20 +2079,65 @@ async function startServer() {
   });
 
   // --------------------------------------------------------------------------
-  // VITE DEV MIDDLEWARE OR PRODUCTION STATIC SERVE
+  // VITE DEV MIDDLEWARE OR PRODUCTION STATIC SERVE + SSR ROUTE SEO
   // --------------------------------------------------------------------------
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+
+    app.get('*', async (req, res, next) => {
+      if (
+        req.path.startsWith('/api') ||
+        req.path.startsWith('/@') ||
+        req.path.startsWith('/src/') ||
+        req.path.startsWith('/node_modules/') ||
+        /\.[a-z0-9]{2,6}$/i.test(req.path)
+      ) {
+        next();
+        return;
+      }
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const rawHtml = fs.readFileSync(indexPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const seoHtml = injectRouteSeoHtml(transformed, req);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const distIndexHtmlPath = path.join(distDir, 'index.html');
+    const cachedDistIndexHtml = fs.existsSync(distIndexHtmlPath)
+      ? fs.readFileSync(distIndexHtmlPath, 'utf-8')
+      : '';
+
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '7d',
+      })
+    );
+    app.get('*', (req, res) => {
+      if (!cachedDistIndexHtml) {
+        res.status(404).send('Production build not found.');
+        return;
+      }
+      const seoHtml = injectRouteSeoHtml(cachedDistIndexHtml, req);
+      res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
     });
   }
 
