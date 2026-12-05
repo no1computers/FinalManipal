@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
+import compression from 'compression';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import dotenv from 'dotenv';
@@ -575,85 +575,7 @@ function injectRouteSeoHtml(html: string, req: Request): string {
   return out;
 }
 
-const COMPRESSIBLE_CONTENT_TYPE =
-  /^(text\/|application\/(javascript|x-javascript|json|xml|rss\+xml|atom\+xml)|image\/svg\+xml)/i;
-
-function gzipMiddleware(req: Request, res: Response, next: NextFunction): void {
-  if (req.method !== 'GET' && req.method !== 'POST') {
-    next();
-    return;
-  }
-  const acceptEncoding = String(req.headers['accept-encoding'] || '');
-  if (!/\bgzip\b/i.test(acceptEncoding)) {
-    next();
-    return;
-  }
-
-  let decided = false;
-  let gzip: zlib.Gzip | null = null;
-  const origWrite = res.write.bind(res);
-  const origEnd = res.end.bind(res);
-
-  function decide() {
-    if (decided) return;
-    decided = true;
-    const status = res.statusCode;
-    const existingEnc = res.getHeader('Content-Encoding');
-    const ctype = String(res.getHeader('Content-Type') || '');
-    const clenHeader = res.getHeader('Content-Length');
-    const clen = typeof clenHeader === 'number' ? clenHeader : Number(clenHeader);
-
-    const canCompress =
-      !existingEnc &&
-      status !== 204 &&
-      status !== 304 &&
-      COMPRESSIBLE_CONTENT_TYPE.test(ctype) &&
-      (Number.isNaN(clen) || clen === 0 || clen >= 1024);
-
-    if (!canCompress) return;
-
-    res.removeHeader('Content-Length');
-    res.setHeader('Content-Encoding', 'gzip');
-    res.setHeader('Vary', 'Accept-Encoding');
-
-    const stream = zlib.createGzip({ level: 6 });
-    gzip = stream;
-    stream.on('data', (chunk: Buffer) => {
-      origWrite(chunk);
-    });
-    stream.on('end', () => {
-      origEnd();
-    });
-    stream.on('error', () => {
-      gzip = null;
-    });
-  }
-
-  res.write = ((chunk: unknown, encodingOrCb?: unknown, cb?: unknown) => {
-    decide();
-    if (gzip) {
-      return gzip.write(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
-    }
-    return origWrite(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
-  }) as typeof res.write;
-
-  res.end = ((chunk?: unknown, encodingOrCb?: unknown, cb?: unknown) => {
-    decide();
-    if (gzip) {
-      if (typeof chunk === 'function') {
-        gzip.end(chunk as () => void);
-      } else if (chunk !== undefined) {
-        gzip.end(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
-      } else {
-        gzip.end();
-      }
-      return res;
-    }
-    return origEnd(chunk as Buffer | string, encodingOrCb as BufferEncoding, cb as () => void);
-  }) as typeof res.end;
-
-  next();
-}
+// Compression handled via standard `compression` middleware (handles backpressure & drain cleanly)
 
 const blogUpsertSchema = z.object({
   title: z.string().trim().min(3, 'Title must be at least 3 characters').max(220),
@@ -712,7 +634,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(gzipMiddleware);
+  app.use(compression({ threshold: 1024 }));
   app.use(express.json({ limit: '8mb' }));
 
   app.use((req, res, next) => {
