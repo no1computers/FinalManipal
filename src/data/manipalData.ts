@@ -1305,6 +1305,21 @@ export const FAQS: FaqItem[] = [
 
 export const BLOGS: BlogArticle[] = [
   {
+    id: 'blog-online-manipal-degree-valid',
+    category: 'Career Guidance',
+    date: '06 Dec 2026',
+    readTime: '9 min read',
+    title: 'Is a Degree from Online Manipal Valid? UGC, NAAC and AICTE Facts',
+    excerpt:
+      'Online Manipal degrees come from MAHE, MUJ, and SMU, three NAAC-accredited universities whose online programs are UGC-DEB entitled. This guide explains what that means, how AICTE fits in, and how to verify your program on official portals first.',
+    author: 'Online Manipal Editorial Desk',
+    image: IMAGES.campusMahe,
+    paragraphs: [
+      'You are going to spend several lakhs on acquiring a degree, but what keeps gnawing at you is the question of whether anyone will accept it or not. And rightly so. There is no dearth of online programs in India that seem fine on paper until you delve into the documents.',
+      'Online Manipal degrees are offered by three NAAC-accredited universities—MAHE, Manipal University Jaipur, and Sikkim Manipal University—whose online programs hold UGC-DEB entitlement and carry the exact same legal recognition as conventional on-campus degrees.',
+    ],
+  },
+  {
     id: 'blog-prompt-mba',
     category: 'AI · MBA',
     date: '26 Nov 2026',

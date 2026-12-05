@@ -89,6 +89,10 @@ ALTER TABLE public.blog_posts
   ADD COLUMN IF NOT EXISTS faqs JSONB DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS cta_enabled BOOLEAN DEFAULT true,
   ADD COLUMN IF NOT EXISTS cta_text TEXT,
+  ADD COLUMN IF NOT EXISTS cta_heading TEXT,
+  ADD COLUMN IF NOT EXISTS cta_description TEXT,
+  ADD COLUMN IF NOT EXISTS cta_button_text TEXT,
+  ADD COLUMN IF NOT EXISTS inline_form_enabled BOOLEAN DEFAULT true,
   ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_blog_posts_website_status

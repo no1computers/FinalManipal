@@ -76,6 +76,7 @@ export interface MediaAsset {
   id: string;
   filename: string;
   url: string;
+  dataUrl?: string;
   alt: string;
   title: string;
   mimeType: string;

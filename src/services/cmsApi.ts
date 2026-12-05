@@ -210,6 +210,7 @@ export const adminCmsApi = {
       hasServiceRole: boolean;
       leadsReadable: boolean;
       extendedColumnsPresent: boolean;
+      blogsCloudPersisted?: boolean;
       diagnosticMessage: string;
     }>('/api/admin/supabase-status'),
 

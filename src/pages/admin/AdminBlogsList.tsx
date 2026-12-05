@@ -25,6 +25,7 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
   const [loading, setLoading] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<BlogPost | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [cloudPersisted, setCloudPersisted] = useState<boolean>(true);
 
   const loadData = () => {
     setLoading(true);
@@ -35,10 +36,12 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
         search: search.trim() || undefined,
       }),
       adminCmsApi.getCategories(),
+      adminCmsApi.getSupabaseStatus().catch(() => null),
     ])
-      .then(([bRes, cRes]) => {
+      .then(([bRes, cRes, sRes]) => {
         setBlogs(bRes.blogs);
         setCategories(cRes.categories);
+        if (sRes) setCloudPersisted(Boolean(sRes.hasServiceRole));
       })
       .catch((err) => {
         setNotice({
@@ -115,6 +118,14 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
           <span>New Blog</span>
         </button>
       </div>
+
+      {!cloudPersisted && (
+        <div className="px-4 py-3 rounded-xl text-xs font-medium bg-amber-50 border border-amber-200 text-amber-900">
+          Cloud Backup Notice: <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code> is not
+          configured in server environment variables. Add it in Render &rarr; Environment so new
+          blogs automatically persist in Supabase across server restarts and redeploys.
+        </div>
+      )}
 
       {notice && (
         <div
