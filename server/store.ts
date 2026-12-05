@@ -37,8 +37,82 @@ export interface CmsDatabase {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'cms-store.json');
 
+export const LOCKED_OWNER_EMAIL = (
+  process.env.ADMIN_EMAIL?.trim().toLowerCase() || 'vidyasagarchaurasiya38@gmail.com'
+);
+const DEFAULT_OWNER_ID = 'adm-owner-vidyasagar';
+const DEFAULT_OWNER_NAME = 'Vidyasagar Chaurasiya';
+const DEFAULT_OWNER_PASSWORD_SALT = '4db69f62afe8294dd594018500f38031';
+const DEFAULT_OWNER_PASSWORD_HASH =
+  '9ddbb06a1eab932ee7cf80199d5c1208610e95bda5f239f98dc3ddff975a3c834589da445540537151a3c4f99de62dc54221d51cb697f91705bd6b0d0dd22660';
+const DEFAULT_OWNER_RECOVERY_HASH =
+  '9c59a78c7a2c074c5d51a4104730a2f350da218d83d0a7d88171b5365f19b708';
+
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+export function buildLockedOwnerAdmin(): AdminUserRecord {
+  const envPass = process.env.ADMIN_PASSWORD?.trim();
+  const creds = envPass
+    ? hashPassword(envPass)
+    : { salt: DEFAULT_OWNER_PASSWORD_SALT, hash: DEFAULT_OWNER_PASSWORD_HASH };
+  return {
+    id: DEFAULT_OWNER_ID,
+    name: DEFAULT_OWNER_NAME,
+    email: LOCKED_OWNER_EMAIL,
+    role: 'super_admin',
+    passwordHash: creds.hash,
+    passwordSalt: creds.salt,
+    recoveryHash: DEFAULT_OWNER_RECOVERY_HASH,
+    createdAt: '2026-11-24T09:00:00.000Z',
+  };
+}
+
+export function ensureLockedOwnerAdmin(db: CmsDatabase): boolean {
+  const existingOwner = db.admins.find(
+    (a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL
+  );
+  let changed = false;
+
+  if (!existingOwner) {
+    db.admins = [buildLockedOwnerAdmin()];
+    db.sessions = [];
+    changed = true;
+  } else {
+    if (db.admins.length !== 1) {
+      db.admins = [existingOwner];
+      changed = true;
+    }
+    if (existingOwner.email !== LOCKED_OWNER_EMAIL) {
+      existingOwner.email = LOCKED_OWNER_EMAIL;
+      changed = true;
+    }
+    if (existingOwner.role !== 'super_admin') {
+      existingOwner.role = 'super_admin';
+      changed = true;
+    }
+    const envPass = process.env.ADMIN_PASSWORD?.trim();
+    if (
+      envPass &&
+      !verifyPassword(envPass, existingOwner.passwordSalt, existingOwner.passwordHash)
+    ) {
+      const next = hashPassword(envPass);
+      existingOwner.passwordHash = next.hash;
+      existingOwner.passwordSalt = next.salt;
+      changed = true;
+    }
+    const filteredSessions = db.sessions.filter((s) => s.adminId === existingOwner.id);
+    if (filteredSessions.length !== db.sessions.length) {
+      db.sessions = filteredSessions;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    writeDb(db);
+  }
+  return changed;
 }
 
 function createInitialSeed(): CmsDatabase {
@@ -502,7 +576,7 @@ function createInitialSeed(): CmsDatabase {
   };
 
   return {
-    admins: [],
+    admins: [buildLockedOwnerAdmin()],
     sessions: [],
     categories,
     authors,
@@ -515,7 +589,10 @@ function createInitialSeed(): CmsDatabase {
 let cachedDb: CmsDatabase | null = null;
 
 export function readDb(): CmsDatabase {
-  if (cachedDb) return cachedDb;
+  if (cachedDb) {
+    ensureLockedOwnerAdmin(cachedDb);
+    return cachedDb;
+  }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   if (!fs.existsSync(STORE_PATH)) {
     const initial = createInitialSeed();
@@ -525,6 +602,7 @@ export function readDb(): CmsDatabase {
   const raw = fs.readFileSync(STORE_PATH, 'utf-8');
   const parsed = JSON.parse(raw) as CmsDatabase;
   cachedDb = parsed;
+  ensureLockedOwnerAdmin(parsed);
   return parsed;
 }
 

@@ -244,9 +244,21 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
   };
 
   const handleAddTag = (raw: string) => {
-    const cleaned = raw.replace(/,/g, '').trim();
-    if (!cleaned) return;
-    setTagsList((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
+    const pieces = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (pieces.length === 0) {
+      setTagDraft('');
+      return;
+    }
+    setTagsList((prev) => {
+      const next = [...prev];
+      for (const p of pieces) {
+        if (!next.includes(p)) next.push(p);
+      }
+      return next;
+    });
     setTagDraft('');
   };
 
@@ -968,9 +980,18 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                    Focus Keyword <span className="text-[#DC2626]">*</span>
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-sm font-semibold text-slate-800">
+                      Focus Keyword <span className="text-[#DC2626]">*</span>
+                    </label>
+                    <span
+                      className={`text-xs font-semibold tabular-nums ${
+                        focusKeyword.length > 300 ? 'text-red-600' : 'text-slate-400'
+                      }`}
+                    >
+                      {focusKeyword.length}/300
+                    </span>
+                  </div>
                   <input
                     type="text"
                     value={focusKeyword}

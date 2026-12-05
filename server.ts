@@ -8,6 +8,8 @@ import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
+  LOCKED_OWNER_EMAIL,
+  ensureLockedOwnerAdmin,
   hashPassword,
   promoteDueScheduledBlogs,
   readDb,
@@ -107,6 +109,7 @@ function setSessionCookie(res: Response, rawToken: string, req: Request): void {
     httpOnly: true,
     sameSite: isSecure ? 'none' : 'lax',
     secure: isSecure,
+    partitioned: isSecure,
     maxAge: SESSION_TTL_MS,
     path: '/',
   });
@@ -118,6 +121,7 @@ function clearSessionCookie(res: Response, req: Request): void {
     httpOnly: true,
     sameSite: isSecure ? 'none' : 'lax',
     secure: isSecure,
+    partitioned: isSecure,
     path: '/',
   });
 }
@@ -143,7 +147,9 @@ function resolveSessionAdmin(req: Request): { user: AdminUserRecord; tokenHash: 
   const session = db.sessions.find((s) => s.tokenHash === tokenHash);
   if (!session) return null;
 
-  const user = db.admins.find((a) => a.id === session.adminId);
+  const user = db.admins.find(
+    (a) => a.id === session.adminId && a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL
+  );
   if (!user) return null;
   return { user, tokenHash };
 }
@@ -251,38 +257,34 @@ async function syncSingleAdminToSupabase(admin: AdminUserRecord): Promise<void> 
 }
 
 async function hydrateSingleAdminFromSupabase(db: ReturnType<typeof readDb>): Promise<void> {
-  if (db.admins.length > 0 || !SUPABASE_SERVICE_ROLE_KEY) return;
+  ensureLockedOwnerAdmin(db);
+  if (!SUPABASE_SERVICE_ROLE_KEY) return;
   try {
     const supa = getServerSupabaseClient();
     const { data, error } = await supa
       .from('blog_admins')
       .select('*')
       .eq('website_id', 'manipal')
+      .eq('email', LOCKED_OWNER_EMAIL)
       .limit(1);
     if (error || !data || data.length === 0) return;
     const row = data[0] as Record<string, unknown>;
     if (
       typeof row.email === 'string' &&
+      row.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL &&
       typeof row.password_hash === 'string' &&
       typeof row.password_salt === 'string' &&
       typeof row.recovery_hash === 'string' &&
       row.password_hash &&
       row.password_salt
     ) {
-      db.admins.push({
-        id: typeof row.id === 'string' && row.id ? row.id : `adm-${crypto.randomUUID()}`,
-        name: typeof row.name === 'string' && row.name ? row.name : 'Online Manipal Admin',
-        email: row.email.toLowerCase(),
-        role: 'super_admin',
-        passwordHash: row.password_hash,
-        passwordSalt: row.password_salt,
-        recoveryHash: row.recovery_hash,
-        createdAt:
-          typeof row.created_at === 'string' && row.created_at
-            ? row.created_at
-            : new Date().toISOString(),
-      });
-      writeDb(db);
+      const existing = db.admins.find((a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL);
+      if (existing && !process.env.ADMIN_PASSWORD?.trim()) {
+        existing.passwordHash = row.password_hash;
+        existing.passwordSalt = row.password_salt;
+        existing.recoveryHash = row.recovery_hash;
+        writeDb(db);
+      }
     }
   } catch {
     // Non-blocking cloud admin hydrate
@@ -578,13 +580,13 @@ function injectRouteSeoHtml(html: string, req: Request): string {
 // Compression handled via standard `compression` middleware (handles backpressure & drain cleanly)
 
 const blogUpsertSchema = z.object({
-  title: z.string().trim().min(3, 'Title must be at least 3 characters').max(220),
-  slug: z.string().trim().min(2).max(140),
-  excerpt: z.string().trim().max(600).default(''),
+  title: z.string().trim().min(3, 'Title must be at least 3 characters').max(300),
+  slug: z.string().trim().min(2).max(220),
+  excerpt: z.string().trim().max(1000).default(''),
   contentHtml: z.string().min(1, 'Article content is required').max(250_000),
   status: z.enum(['draft', 'pending_review', 'published', 'scheduled']).default('draft'),
   categoryId: z.string().trim().min(1),
-  tags: z.array(z.string().trim().max(50)).max(20).default([]),
+  tags: z.array(z.string().trim().max(100)).max(25).default([]),
   authorId: z.string().trim().min(1),
   featuredImage: z
     .string()
@@ -592,20 +594,20 @@ const blogUpsertSchema = z.object({
     .max(600)
     .default('')
     .refine(isSafeUrlOrPath, 'Featured image must use https://, http://, or a safe /path'),
-  featuredImageAlt: z.string().trim().max(300).default(''),
-  featuredImageTitle: z.string().trim().max(200).default(''),
-  metaTitle: z.string().trim().max(160).default(''),
-  metaDescription: z.string().trim().max(320).default(''),
-  focusKeyword: z.string().trim().max(120).default(''),
+  featuredImageAlt: z.string().trim().max(500).default(''),
+  featuredImageTitle: z.string().trim().max(300).default(''),
+  metaTitle: z.string().trim().max(220).default(''),
+  metaDescription: z.string().trim().max(500).default(''),
+  focusKeyword: z.string().trim().max(300).default(''),
   canonicalUrl: z
     .string()
     .trim()
-    .max(500)
+    .max(600)
     .default('')
     .refine(isSafeUrlOrPath, 'Canonical URL must use https://, http://, or a safe /path'),
   robots: z.enum(['index,follow', 'noindex,nofollow']).default('index,follow'),
-  ogTitle: z.string().trim().max(160).default(''),
-  ogDescription: z.string().trim().max(320).default(''),
+  ogTitle: z.string().trim().max(220).default(''),
+  ogDescription: z.string().trim().max(500).default(''),
   ogImage: z
     .string()
     .trim()
@@ -616,19 +618,54 @@ const blogUpsertSchema = z.object({
     .array(
       z.object({
         id: z.string().trim().min(1),
-        question: z.string().trim().min(2).max(300),
-        answer: z.string().trim().min(2).max(2000),
+        question: z.string().trim().min(2).max(400),
+        answer: z.string().trim().min(2).max(3000),
       })
     )
-    .max(25)
+    .max(30)
     .default([]),
   ctaEnabled: z.boolean().default(true),
-  ctaHeading: z.string().trim().max(200).default(''),
-  ctaDescription: z.string().trim().max(400).default(''),
-  ctaButtonText: z.string().trim().max(60).default('Apply Now'),
+  ctaHeading: z.string().trim().max(300).default(''),
+  ctaDescription: z.string().trim().max(600).default(''),
+  ctaButtonText: z.string().trim().max(80).default('Apply Now'),
   inlineFormEnabled: z.boolean().default(true),
   scheduledAt: z.string().nullable().optional(),
 });
+
+const BLOG_FIELD_LABELS: Record<string, string> = {
+  title: 'Blog Title (H1)',
+  slug: 'URL Slug',
+  excerpt: 'Short Description / Excerpt',
+  contentHtml: 'Blog Content',
+  categoryId: 'Category',
+  tags: 'Tags',
+  authorId: 'Author',
+  featuredImage: 'Feature Image URL',
+  featuredImageAlt: 'Image Alt Text',
+  featuredImageTitle: 'Image Title',
+  metaTitle: 'Meta Title',
+  metaDescription: 'Meta Description',
+  focusKeyword: 'Focus Keyword',
+  canonicalUrl: 'Canonical URL',
+  ogTitle: 'OG Title',
+  ogDescription: 'OG Description',
+  ogImage: 'OG Image URL',
+  faqs: 'FAQs',
+  ctaHeading: 'CTA Heading',
+  ctaDescription: 'CTA Description',
+  ctaButtonText: 'CTA Button Text',
+};
+
+function formatBlogZodError(err: z.ZodError): string {
+  const issue = err.issues[0];
+  if (!issue) return 'Invalid blog data';
+  const rawField = String(issue.path[0] ?? '');
+  const label = BLOG_FIELD_LABELS[rawField] || rawField;
+  if (label && !issue.message.toLowerCase().includes(label.toLowerCase())) {
+    return `${label}: ${issue.message}`;
+  }
+  return issue.message;
+}
 
 async function startServer() {
   const app = express();
@@ -805,67 +842,21 @@ async function startServer() {
   });
 
   // --------------------------------------------------------------------------
-  // AUTH ROUTES
+  // AUTH ROUTES (LOCKED TO SINGLE OWNER)
   // --------------------------------------------------------------------------
   app.get('/api/auth/status', async (_req, res) => {
     const db = readDb();
     await hydrateSingleAdminFromSupabase(db);
     res.json({
-      hasAdmin: db.admins.length > 0,
+      hasAdmin: true,
+      ownerLocked: true,
       universityName: db.settings.universityName,
     });
   });
 
-  app.post('/api/auth/setup', async (req, res) => {
-    const db = readDb();
-    await hydrateSingleAdminFromSupabase(db);
-    if (db.admins.length > 0) {
-      res.status(403).json({
-        error: 'Administrator setup is already completed and permanently locked to a single owner.',
-      });
-      return;
-    }
-
-    const schema = z.object({
-      name: z.string().trim().min(2, 'Name is required').max(120),
-      email: z.string().trim().email('Valid email required').max(160),
-      password: z.string().min(8, 'Password must be at least 8 characters').max(128),
-    });
-
-    const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid setup input' });
-      return;
-    }
-
-    const { hash, salt } = hashPassword(parsed.data.password);
-    const recoveryCode = `OM-${crypto.randomBytes(4).toString('hex').toUpperCase()}-${crypto
-      .randomBytes(3)
-      .toString('hex')
-      .toUpperCase()}`;
-
-    const adminUser: AdminUserRecord = {
-      id: `adm-${crypto.randomUUID()}`,
-      name: sanitizePlainText(parsed.data.name, 120),
-      email: parsed.data.email.toLowerCase(),
-      role: 'super_admin',
-      passwordHash: hash,
-      passwordSalt: salt,
-      recoveryHash: sha256(recoveryCode),
-      createdAt: new Date().toISOString(),
-    };
-
-    db.admins.push(adminUser);
-    writeDb(db);
-    await syncSingleAdminToSupabase(adminUser);
-
-    const token = createSessionForAdmin(adminUser.id);
-    setSessionCookie(res, token, req);
-
-    res.status(201).json({
-      token,
-      user: toPublicAdmin(adminUser),
-      recoveryCode,
+  app.post('/api/auth/setup', (_req, res) => {
+    res.status(403).json({
+      error: 'Public admin registration is permanently disabled. Only the authorized owner account can sign in.',
     });
   });
 
@@ -886,9 +877,15 @@ async function startServer() {
       return;
     }
 
+    const normalizedEmail = parsed.data.email.trim().toLowerCase();
+    if (normalizedEmail !== LOCKED_OWNER_EMAIL) {
+      res.status(401).json({ error: 'Unauthorized email. Only the registered owner account can access this portal.' });
+      return;
+    }
+
     const db = readDb();
     await hydrateSingleAdminFromSupabase(db);
-    const user = db.admins.find((a) => a.email.toLowerCase() === parsed.data.email.toLowerCase());
+    const user = db.admins.find((a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL);
     if (!user || !verifyPassword(parsed.data.password, user.passwordSalt, user.passwordHash)) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
@@ -941,9 +938,14 @@ async function startServer() {
       return;
     }
 
+    if (parsed.data.email.trim().toLowerCase() !== LOCKED_OWNER_EMAIL) {
+      res.status(401).json({ error: 'Unauthorized email. Only the registered owner account can reset its password.' });
+      return;
+    }
+
     const db = readDb();
     await hydrateSingleAdminFromSupabase(db);
-    const user = db.admins.find((a) => a.email.toLowerCase() === parsed.data.email.toLowerCase());
+    const user = db.admins.find((a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL);
     const providedHash = sha256(parsed.data.recoveryCode.toUpperCase());
     if (
       !user ||
@@ -1243,7 +1245,7 @@ async function startServer() {
   app.post('/api/admin/blogs', (req: AuthedRequest, res) => {
     const parsed = blogUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid blog data' });
+      res.status(400).json({ error: formatBlogZodError(parsed.error) });
       return;
     }
 
@@ -1279,42 +1281,42 @@ async function startServer() {
     const newPost: BlogPost = {
       id: `blog-${crypto.randomUUID()}`,
       websiteId: 'manipal',
-      title: sanitizePlainText(data.title, 220),
+      title: sanitizePlainText(data.title, 300),
       slug: cleanSlug,
-      excerpt: sanitizePlainText(data.excerpt, 600),
+      excerpt: sanitizePlainText(data.excerpt, 1000),
       contentHtml: sanitizeServerHtml(data.contentHtml),
       status: effectiveStatus,
       categoryId: category.id,
       categoryName: category.name,
       categorySlug: category.slug,
-      tags: data.tags.map((t) => sanitizePlainText(t, 50)).filter(Boolean),
+      tags: data.tags.map((t) => sanitizePlainText(t, 100)).filter(Boolean),
       authorId: author.id,
       authorName: author.name,
       authorRole: author.role,
       authorBio: author.bio,
       featuredImage: data.featuredImage,
-      featuredImageAlt: sanitizePlainText(data.featuredImageAlt, 300),
-      featuredImageTitle: sanitizePlainText(data.featuredImageTitle, 200),
-      metaTitle: sanitizePlainText(data.metaTitle || data.title, 160),
-      metaDescription: sanitizePlainText(data.metaDescription || data.excerpt, 320),
-      focusKeyword: sanitizePlainText(data.focusKeyword, 120),
+      featuredImageAlt: sanitizePlainText(data.featuredImageAlt, 500),
+      featuredImageTitle: sanitizePlainText(data.featuredImageTitle, 300),
+      metaTitle: sanitizePlainText(data.metaTitle || data.title, 220),
+      metaDescription: sanitizePlainText(data.metaDescription || data.excerpt, 500),
+      focusKeyword: sanitizePlainText(data.focusKeyword, 300),
       canonicalUrl: data.canonicalUrl,
       robots: effectiveStatus === 'published' ? data.robots : 'noindex,nofollow',
-      ogTitle: sanitizePlainText(data.ogTitle || data.metaTitle || data.title, 160),
-      ogDescription: sanitizePlainText(data.ogDescription || data.metaDescription || data.excerpt, 320),
+      ogTitle: sanitizePlainText(data.ogTitle || data.metaTitle || data.title, 220),
+      ogDescription: sanitizePlainText(data.ogDescription || data.metaDescription || data.excerpt, 500),
       ogImage: data.ogImage || data.featuredImage || db.settings.defaultOgImage,
       faqs: data.faqs.map((f) => ({
         id: f.id,
-        question: sanitizePlainText(f.question, 300),
-        answer: sanitizePlainText(f.answer, 2000),
+        question: sanitizePlainText(f.question, 400),
+        answer: sanitizePlainText(f.answer, 3000),
       })),
       ctaEnabled: data.ctaEnabled,
-      ctaHeading: sanitizePlainText(data.ctaHeading || db.settings.defaultBlogCtaHeading, 200),
+      ctaHeading: sanitizePlainText(data.ctaHeading || db.settings.defaultBlogCtaHeading, 300),
       ctaDescription: sanitizePlainText(
         data.ctaDescription || db.settings.defaultBlogCtaDescription,
-        400
+        600
       ),
-      ctaButtonText: sanitizePlainText(data.ctaButtonText || db.settings.defaultBlogCtaButton, 60),
+      ctaButtonText: sanitizePlainText(data.ctaButtonText || db.settings.defaultBlogCtaButton, 80),
       inlineFormEnabled: data.inlineFormEnabled,
       publishedAt: effectiveStatus === 'published' ? now : null,
       scheduledAt: effectiveStatus === 'scheduled' ? data.scheduledAt || null : null,
@@ -1332,7 +1334,7 @@ async function startServer() {
   app.put('/api/admin/blogs/:id', (req: AuthedRequest, res) => {
     const parsed = blogUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid blog data' });
+      res.status(400).json({ error: formatBlogZodError(parsed.error) });
       return;
     }
 
@@ -1373,42 +1375,42 @@ async function startServer() {
 
     const updated: BlogPost = {
       ...existing,
-      title: sanitizePlainText(data.title, 220),
+      title: sanitizePlainText(data.title, 300),
       slug: cleanSlug,
-      excerpt: sanitizePlainText(data.excerpt, 600),
+      excerpt: sanitizePlainText(data.excerpt, 1000),
       contentHtml: sanitizeServerHtml(data.contentHtml),
       status: effectiveStatus,
       categoryId: category.id,
       categoryName: category.name,
       categorySlug: category.slug,
-      tags: data.tags.map((t) => sanitizePlainText(t, 50)).filter(Boolean),
+      tags: data.tags.map((t) => sanitizePlainText(t, 100)).filter(Boolean),
       authorId: author.id,
       authorName: author.name,
       authorRole: author.role,
       authorBio: author.bio,
       featuredImage: data.featuredImage,
-      featuredImageAlt: sanitizePlainText(data.featuredImageAlt, 300),
-      featuredImageTitle: sanitizePlainText(data.featuredImageTitle, 200),
-      metaTitle: sanitizePlainText(data.metaTitle || data.title, 160),
-      metaDescription: sanitizePlainText(data.metaDescription || data.excerpt, 320),
-      focusKeyword: sanitizePlainText(data.focusKeyword, 120),
+      featuredImageAlt: sanitizePlainText(data.featuredImageAlt, 500),
+      featuredImageTitle: sanitizePlainText(data.featuredImageTitle, 300),
+      metaTitle: sanitizePlainText(data.metaTitle || data.title, 220),
+      metaDescription: sanitizePlainText(data.metaDescription || data.excerpt, 500),
+      focusKeyword: sanitizePlainText(data.focusKeyword, 300),
       canonicalUrl: data.canonicalUrl,
       robots: effectiveStatus === 'published' ? data.robots : 'noindex,nofollow',
-      ogTitle: sanitizePlainText(data.ogTitle || data.metaTitle || data.title, 160),
-      ogDescription: sanitizePlainText(data.ogDescription || data.metaDescription || data.excerpt, 320),
+      ogTitle: sanitizePlainText(data.ogTitle || data.metaTitle || data.title, 220),
+      ogDescription: sanitizePlainText(data.ogDescription || data.metaDescription || data.excerpt, 500),
       ogImage: data.ogImage || data.featuredImage || db.settings.defaultOgImage,
       faqs: data.faqs.map((f) => ({
         id: f.id,
-        question: sanitizePlainText(f.question, 300),
-        answer: sanitizePlainText(f.answer, 2000),
+        question: sanitizePlainText(f.question, 400),
+        answer: sanitizePlainText(f.answer, 3000),
       })),
       ctaEnabled: data.ctaEnabled,
-      ctaHeading: sanitizePlainText(data.ctaHeading || db.settings.defaultBlogCtaHeading, 200),
+      ctaHeading: sanitizePlainText(data.ctaHeading || db.settings.defaultBlogCtaHeading, 300),
       ctaDescription: sanitizePlainText(
         data.ctaDescription || db.settings.defaultBlogCtaDescription,
-        400
+        600
       ),
-      ctaButtonText: sanitizePlainText(data.ctaButtonText || db.settings.defaultBlogCtaButton, 60),
+      ctaButtonText: sanitizePlainText(data.ctaButtonText || db.settings.defaultBlogCtaButton, 80),
       inlineFormEnabled: data.inlineFormEnabled,
       publishedAt:
         effectiveStatus === 'published' ? existing.publishedAt || now : existing.publishedAt,

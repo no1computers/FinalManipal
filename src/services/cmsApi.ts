@@ -8,40 +8,13 @@ import type {
   MediaAsset,
 } from '../types/cms';
 
-const AUTH_TOKEN_STORAGE_KEY = 'om_cms_auth_token';
-
-function readStoredAuthToken(): string | null {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors in restricted frames
-  }
-  return null;
-}
-
-let inMemoryAuthToken: string | null = readStoredAuthToken();
+let inMemoryAuthToken: string | null = null;
 
 export function setInMemoryAuthToken(token: string | null): void {
   inMemoryAuthToken = token;
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      if (token) {
-        window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
-      } else {
-        window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
-      }
-    }
-  } catch {
-    // Ignore storage access errors in restricted frames
-  }
 }
 
 export function getInMemoryAuthToken(): string | null {
-  if (!inMemoryAuthToken) {
-    inMemoryAuthToken = readStoredAuthToken();
-  }
   return inMemoryAuthToken;
 }
 
@@ -79,11 +52,6 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
 export const authApi = {
   status: () => requestJson<{ hasAdmin: boolean; universityName: string }>('/api/auth/status'),
   me: () => requestJson<{ user: AdminUserPublic }>('/api/auth/me'),
-  setupFirstAdmin: (payload: { name: string; email: string; password: string }) =>
-    requestJson<{ token: string; user: AdminUserPublic; recoveryCode: string }>('/api/auth/setup', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
   login: (payload: { email: string; password: string }) =>
     requestJson<{ token: string; user: AdminUserPublic }>('/api/auth/login', {
       method: 'POST',

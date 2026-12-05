@@ -155,7 +155,6 @@ export default function App() {
 
   // Admin auth session state
   const [authChecked, setAuthChecked] = useState(false);
-  const [hasAdmin, setHasAdmin] = useState(true);
   const [adminUser, setAdminUser] = useState<AdminUserPublic | null>(null);
 
   useEffect(() => {
@@ -221,13 +220,13 @@ export default function App() {
   useEffect(() => {
     if (!isAdminRoute) return;
     setAuthChecked(false);
-    Promise.all([
-      authApi.status(),
-      authApi.me().catch(() => null),
-    ])
-      .then(([statusRes, meRes]) => {
-        setHasAdmin(statusRes.hasAdmin);
-        setAdminUser(meRes ? meRes.user : null);
+    authApi
+      .me()
+      .then((meRes) => {
+        setAdminUser(meRes.user);
+      })
+      .catch(() => {
+        setAdminUser(null);
       })
       .finally(() => setAuthChecked(true));
   }, [isAdminRoute]);
@@ -392,10 +391,8 @@ export default function App() {
           }
         >
           <AdminAuthPage
-            hasAdmin={hasAdmin}
             onAuthenticated={(u) => {
               setAdminUser(u);
-              setHasAdmin(true);
               if (normalizedPath === '/admin/login') {
                 navigate('/admin/');
               }
