@@ -72,6 +72,76 @@ export function extractTocAndInjectHeadingIds(html: string): {
   return { htmlWithIds, toc };
 }
 
+const SEO_STOP_WORDS = new Set([
+  'a',
+  'an',
+  'and',
+  'are',
+  'as',
+  'at',
+  'be',
+  'by',
+  'for',
+  'from',
+  'how',
+  'in',
+  'is',
+  'it',
+  'of',
+  'on',
+  'or',
+  'the',
+  'to',
+  'what',
+  'when',
+  'where',
+  'which',
+  'who',
+  'why',
+  'with',
+]);
+
+function extractSignificantTokens(phrase: string): string[] {
+  return phrase
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !SEO_STOP_WORDS.has(w));
+}
+
+function matchesAnyKeyword(haystack: string, keywords: string[]): boolean {
+  if (keywords.length === 0) return false;
+  const normalized = haystack.toLowerCase();
+  const normalizedWords = normalized.replace(/[^a-z0-9\s]+/g, ' ');
+
+  return keywords.some((kw) => {
+    if (!kw) return false;
+    if (normalized.includes(kw)) return true;
+    const tokens = extractSignificantTokens(kw);
+    if (tokens.length === 0) return false;
+    const matchedCount = tokens.filter((t) => normalizedWords.includes(t)).length;
+    const required = tokens.length <= 2 ? tokens.length : Math.ceil(tokens.length * 0.75);
+    return matchedCount >= required;
+  });
+}
+
+function matchesSlugWithKeywords(slug: string, keywords: string[]): boolean {
+  if (!isValidSlug(slug)) return false;
+  if (keywords.length === 0) return true;
+  const slugLower = slug.toLowerCase();
+
+  return keywords.some((kw) => {
+    const kwSlug = slugify(kw);
+    if (kwSlug && slugLower.includes(kwSlug)) return true;
+    const tokens = extractSignificantTokens(kw);
+    if (tokens.length === 0) return false;
+    const matchedCount = tokens.filter((t) => slugLower.includes(t)).length;
+    const required = tokens.length <= 2 ? tokens.length : Math.ceil(tokens.length * 0.75);
+    return matchedCount >= required;
+  });
+}
+
 export function analyzeBlogSeo(params: {
   title: string;
   slug: string;
@@ -83,19 +153,45 @@ export function analyzeBlogSeo(params: {
   featuredImageAlt: string;
   faqCount: number;
 }): SeoAnalysis {
-  const keyword = params.focusKeyword.trim().toLowerCase();
+  const keywords = params.focusKeyword
+    .split(/[,;\n]+/)
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  const primaryKw = keywords[0] || '';
+  const hasKeywords = keywords.length > 0;
+  const keywordDisplay =
+    keywords.length > 1
+      ? `"${primaryKw}" (+${keywords.length - 1} more)`
+      : primaryKw
+        ? `"${primaryKw}"`
+        : '';
+
   const effectiveMetaTitle = (params.metaTitle || params.title).trim();
   const metaDesc = params.metaDescription.trim();
   const plain = stripHtml(params.contentHtml).toLowerCase();
   const wordCount = countWords(params.contentHtml);
   const readingTimeMinutes = Math.max(1, Math.ceil(wordCount / 200));
 
-  const firstParagraphMatch = params.contentHtml.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
-  const firstParagraph = firstParagraphMatch ? stripHtml(firstParagraphMatch[1]).toLowerCase() : plain.slice(0, 220);
+  const introParagraphs = [...params.contentHtml.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+    .slice(0, 3)
+    .map((m) => stripHtml(m[1]).toLowerCase())
+    .join(' ');
+  const introHaystack = introParagraphs || plain.slice(0, 400);
+
   const headingMatches = [...params.contentHtml.matchAll(/<h[234][^>]*>([\s\S]*?)<\/h[234]>/gi)].map((m) =>
     stripHtml(m[1]).toLowerCase()
   );
   const hasLinks = /<a\s+[^>]*href=/i.test(params.contentHtml);
+
+  const titleMatch =
+    hasKeywords &&
+    (matchesAnyKeyword(params.title, keywords) || matchesAnyKeyword(effectiveMetaTitle, keywords));
+  const slugValid = isValidSlug(params.slug);
+  const slugKwMatch = matchesSlugWithKeywords(params.slug, keywords);
+  const metaKwMatch = hasKeywords && matchesAnyKeyword(metaDesc, keywords);
+  const introKwMatch = hasKeywords && matchesAnyKeyword(introHaystack, keywords);
+  const headingsText = headingMatches.join(' ');
+  const headingKwMatch = hasKeywords && matchesAnyKeyword(headingsText, keywords);
 
   const checks: SeoCheckItem[] = [
     {
@@ -117,28 +213,36 @@ export function analyzeBlogSeo(params: {
     {
       id: 'keyword-title',
       label: 'Focus keyword in Title / Meta Title',
-      passed: Boolean(keyword) && (params.title.toLowerCase().includes(keyword) || effectiveMetaTitle.toLowerCase().includes(keyword)),
-      detail: keyword ? `Keyword: "${params.focusKeyword}"` : 'Set a focus keyword to evaluate',
-      points: keyword && (params.title.toLowerCase().includes(keyword) || effectiveMetaTitle.toLowerCase().includes(keyword)) ? 14 : 0,
+      passed: titleMatch,
+      detail: hasKeywords ? `Primary: ${keywordDisplay}` : 'Set a focus keyword to evaluate',
+      points: titleMatch ? 14 : 0,
       maxPoints: 14,
     },
     {
       id: 'keyword-slug',
       label: 'Clean URL slug & keyword match',
-      passed: isValidSlug(params.slug) && (!keyword || params.slug.includes(slugify(keyword))),
+      passed: slugValid && (!hasKeywords || slugKwMatch),
       detail: params.slug ? `/blogs/${params.slug}/` : 'Missing slug',
-      points: isValidSlug(params.slug) ? (keyword && params.slug.includes(slugify(keyword)) ? 12 : 7) : 0,
+      points: slugValid ? (hasKeywords && slugKwMatch ? 12 : 7) : 0,
       maxPoints: 12,
     },
     {
       id: 'keyword-intro',
       label: 'Focus keyword in Meta Description & Intro',
-      passed: Boolean(keyword) && metaDesc.toLowerCase().includes(keyword) && firstParagraph.includes(keyword),
-      detail: keyword ? 'Appears early in description and opening paragraph' : 'Add focus keyword',
+      passed: hasKeywords && metaKwMatch && introKwMatch,
+      detail: hasKeywords
+        ? metaKwMatch && introKwMatch
+          ? 'Found in meta description and opening paragraphs'
+          : !metaKwMatch && !introKwMatch
+            ? 'Include primary keyword in Meta Description and opening paragraph'
+            : !metaKwMatch
+              ? 'Include primary keyword in Meta Description'
+              : 'Include primary keyword in opening paragraph'
+        : 'Add focus keyword',
       points:
-        keyword && metaDesc.toLowerCase().includes(keyword) && firstParagraph.includes(keyword)
+        hasKeywords && metaKwMatch && introKwMatch
           ? 12
-          : keyword && (metaDesc.toLowerCase().includes(keyword) || firstParagraph.includes(keyword))
+          : hasKeywords && (metaKwMatch || introKwMatch)
             ? 6
             : 0,
       maxPoints: 12,
@@ -146,9 +250,11 @@ export function analyzeBlogSeo(params: {
     {
       id: 'headings-structure',
       label: 'Structured H2 / H3 headings (Table of Contents)',
-      passed: headingMatches.length >= 2 && (!keyword || headingMatches.some((h) => h.includes(keyword))),
-      detail: `${headingMatches.length} section heading(s) found`,
-      points: headingMatches.length >= 2 ? (keyword && headingMatches.some((h) => h.includes(keyword)) ? 12 : 8) : 0,
+      passed: headingMatches.length >= 2,
+      detail: `${headingMatches.length} section heading(s) found${
+        headingMatches.length >= 2 && hasKeywords && headingKwMatch ? ' · keyword aligned' : ''
+      }`,
+      points: headingMatches.length >= 2 ? (headingKwMatch || !hasKeywords ? 12 : 10) : 0,
       maxPoints: 12,
     },
     {

@@ -104,6 +104,113 @@ function EditableHtmlChunk({
     }
   }, [html, syncNonce]);
 
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = chunkRef.current;
+    if (!el) return;
+
+    const rawHtml = e.clipboardData?.getData('text/html') || '';
+    const rawText = e.clipboardData?.getData('text/plain') || '';
+
+    let cleanedHtml = rawHtml.trim() ? cleanPastedHtml(rawHtml) : '';
+    if (cleanedHtml) {
+      const probe = document.createElement('div');
+      probe.innerHTML = cleanedHtml;
+      const hasContent =
+        Boolean(probe.querySelector('img, table, hr')) ||
+        Boolean((probe.textContent || '').replace(/\u00a0/g, ' ').trim());
+      if (!hasContent) {
+        cleanedHtml = '';
+      }
+    }
+    if (!cleanedHtml && rawText) {
+      cleanedHtml = plainTextToHtml(rawText);
+    }
+    if (!cleanedHtml) return;
+
+    el.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    let range: Range;
+    if (sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      range = sel.getRangeAt(0).cloneRange();
+    } else {
+      range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+    }
+
+    // If cursor is inside an existing <a> link and user pastes a block, multiline text, or phrase, escape outside <a>
+    const enclosingAnchor =
+      findEnclosingAnchor(range.startContainer, el) ||
+      findEnclosingAnchor(range.endContainer, el);
+    const hasBlockTags = /<(p|h[1-6]|ul|ol|li|blockquote|table|hr)\b/i.test(cleanedHtml);
+    const plainLength = rawText.trim().length;
+    if (enclosingAnchor && (hasBlockTags || rawText.includes('\n') || plainLength >= 20)) {
+      range.setStartAfter(enclosingAnchor);
+      range.collapse(true);
+      const nextSib = enclosingAnchor.nextSibling;
+      const needsSpace =
+        !nextSib ||
+        nextSib.nodeType !== Node.TEXT_NODE ||
+        !/^\s/.test(nextSib.textContent || '');
+      if (needsSpace && !hasBlockTags) {
+        const spaceNode = document.createTextNode(' ');
+        range.insertNode(spaceNode);
+        range.setStartAfter(spaceNode);
+        range.collapse(true);
+      }
+    }
+
+    // If pasting a single <p> inline inside an already populated block, unwrap <p> so it doesn't split unexpectedly
+    let htmlToInsert = cleanedHtml;
+    const pasteProbe = document.createElement('div');
+    pasteProbe.innerHTML = cleanedHtml;
+    if (
+      pasteProbe.children.length === 1 &&
+      pasteProbe.firstElementChild?.tagName === 'P' &&
+      pasteProbe.childNodes.length === 1
+    ) {
+      let blockNode: Node | null = range.startContainer;
+      while (blockNode && blockNode !== el) {
+        if (
+          blockNode.nodeType === Node.ELEMENT_NODE &&
+          /^(P|H[2-5]|LI|BLOCKQUOTE|TD|TH)$/.test((blockNode as HTMLElement).tagName)
+        ) {
+          const existingBlockText = (blockNode.textContent || '').replace(/\u00a0/g, ' ').trim();
+          if (existingBlockText.length > 0 && range.collapsed) {
+            htmlToInsert = pasteProbe.firstElementChild.innerHTML;
+          }
+          break;
+        }
+        blockNode = blockNode.parentNode;
+      }
+    }
+
+    range.deleteContents();
+    const frag = range.createContextualFragment(htmlToInsert);
+    const lastInserted = frag.lastChild;
+    range.insertNode(frag);
+
+    if (lastInserted) {
+      const afterRange = document.createRange();
+      afterRange.setStartAfter(lastInserted);
+      afterRange.collapse(true);
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(afterRange);
+      }
+    }
+
+    const cleaned = sanitizeBlogHtml(el.innerHTML);
+    // If pre-existing legacy <font> or styled wrappers existed in DOM, normalize visible DOM once too
+    if (el.querySelector('font, [class], [color], [face], [bgcolor]')) {
+      el.innerHTML = cleaned;
+    }
+    lastEmittedHtmlRef.current = cleaned;
+    onSelectionSnapshot(el, chunkIndex);
+    onChangeHtml(cleaned);
+  };
+
   return (
     <div
       ref={chunkRef}
@@ -114,6 +221,7 @@ function EditableHtmlChunk({
         onFocusChunk(e.currentTarget, chunkIndex);
         onSelectionSnapshot(e.currentTarget, chunkIndex);
       }}
+      onPaste={handlePaste}
       onMouseUp={(e) => onSelectionSnapshot(e.currentTarget, chunkIndex)}
       onKeyUp={(e) => onSelectionSnapshot(e.currentTarget, chunkIndex)}
       onInput={(e) => {
@@ -122,13 +230,13 @@ function EditableHtmlChunk({
         onChangeHtml(cleaned);
       }}
       className={`${minHeightClass} px-5 py-4 text-[15px] text-slate-800 leading-relaxed focus:outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400
-        [&_h2]:font-serif [&_h2]:text-2xl [&_h2]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2
-        [&_h3]:font-serif [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2
-        [&_h4]:font-semibold [&_h4]:text-base [&_h4]:mt-3 [&_h4]:mb-1.5
-        [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:mb-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:mb-3
+        [&_h2]:font-serif [&_h2]:text-2xl [&_h2]:font-semibold [&_h2]:text-slate-900 [&_h2]:mt-5 [&_h2]:mb-2
+        [&_h3]:font-serif [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:text-slate-900 [&_h3]:mt-4 [&_h3]:mb-2
+        [&_h4]:font-semibold [&_h4]:text-base [&_h4]:text-slate-900 [&_h4]:mt-3 [&_h4]:mb-1.5
+        [&_p]:mb-3 [&_p]:text-slate-800 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:mb-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:mb-3 [&_li]:text-slate-800
         [&_blockquote]:border-l-4 [&_blockquote]:border-[#DC2626] [&_blockquote]:pl-3 [&_blockquote]:italic [&_blockquote]:text-slate-600 [&_blockquote]:my-3
         [&_a]:text-[#DC2626] [&_a]:underline
-        [&_table]:w-full [&_table]:border-collapse [&_th]:bg-slate-100 [&_th]:p-2 [&_th]:border [&_td]:p-2 [&_td]:border
+        [&_table]:w-full [&_table]:border-collapse [&_th]:bg-slate-100 [&_th]:text-slate-900 [&_th]:p-2 [&_th]:border [&_td]:text-slate-800 [&_td]:p-2 [&_td]:border
         [&_img]:rounded-xl [&_img]:max-h-72 [&_img]:my-3`}
     />
   );
@@ -219,6 +327,286 @@ function nodesToHtml(nodes: ChildNode[]): string {
     wrap.appendChild(n);
   }
   return sanitizeBlogHtml(wrap.innerHTML);
+}
+
+function escapePlainText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function plainTextToHtml(text: string): string {
+  const normalized = text.replace(/\r\n?/g, '\n');
+  if (!normalized.trim()) return '';
+  if (!normalized.includes('\n')) {
+    return escapePlainText(normalized);
+  }
+  const paragraphs = normalized
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+
+  if (paragraphs.length === 0) return '';
+  if (paragraphs.length === 1 && !paragraphs[0].includes('\n')) {
+    return `<p>${escapePlainText(paragraphs[0])}</p>`;
+  }
+
+  return paragraphs
+    .map((para) => {
+      const lines = para
+        .split('\n')
+        .map((line) => escapePlainText(line))
+        .join('<br>');
+      return `<p>${lines}</p>`;
+    })
+    .join('');
+}
+
+const PASTE_KEEP_TAGS = new Set([
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'P',
+  'BR',
+  'HR',
+  'STRONG',
+  'B',
+  'EM',
+  'I',
+  'U',
+  'S',
+  'BLOCKQUOTE',
+  'UL',
+  'OL',
+  'LI',
+  'A',
+  'IMG',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TR',
+  'TH',
+  'TD',
+  'CODE',
+  'PRE',
+]);
+
+const PASTE_BLOCK_TAGS = new Set([
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'P',
+  'DIV',
+  'UL',
+  'OL',
+  'LI',
+  'BLOCKQUOTE',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TR',
+  'SECTION',
+  'ARTICLE',
+  'HEADER',
+  'FOOTER',
+  'MAIN',
+  'ASIDE',
+  'PRE',
+]);
+
+function unwrapElement(el: Element): void {
+  const parent = el.parentNode;
+  if (!parent) return;
+  while (el.firstChild) {
+    parent.insertBefore(el.firstChild, el);
+  }
+  parent.removeChild(el);
+}
+
+function cleanPastedHtml(rawHtml: string): string {
+  if (!rawHtml) return '';
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawHtml, 'text/html');
+    const body = doc.body;
+    if (!body) return '';
+
+    // 1. Strip non-content tags & comments (including MS Office XML/comments)
+    const dropNodes: Node[] = [];
+    const walker = doc.createTreeWalker(body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT);
+    let curr: Node | null = walker.nextNode();
+    while (curr) {
+      if (curr.nodeType === Node.COMMENT_NODE) {
+        dropNodes.push(curr);
+      } else if (curr.nodeType === Node.ELEMENT_NODE) {
+        const tag = (curr as Element).tagName.toUpperCase();
+        if (
+          tag === 'SCRIPT' ||
+          tag === 'STYLE' ||
+          tag === 'META' ||
+          tag === 'LINK' ||
+          tag === 'TITLE' ||
+          tag === 'XML' ||
+          tag === 'NOSCRIPT' ||
+          tag === 'TEMPLATE' ||
+          tag === 'OBJECT' ||
+          tag === 'EMBED' ||
+          tag === 'IFRAME' ||
+          tag === 'SVG' ||
+          tag.includes(':')
+        ) {
+          dropNodes.push(curr);
+        }
+      }
+      curr = walker.nextNode();
+    }
+    for (const node of dropNodes) {
+      node.parentNode?.removeChild(node);
+    }
+
+    // 2. Process elements bottom-up so unwrapping/replacing children never skips nodes
+    const allElements = Array.from(body.querySelectorAll('*')).reverse();
+    for (const el of allElements) {
+      const tag = el.tagName.toUpperCase();
+      const styleAttr = (el.getAttribute('style') || '').toLowerCase();
+      const idAttr = (el.getAttribute('id') || '').toLowerCase();
+
+      // Google Docs wraps entire pasted selections in <b id="docs-internal-guid-..." style="font-weight:normal;">
+      if (
+        (tag === 'B' || tag === 'STRONG') &&
+        (idAttr.startsWith('docs-internal-guid-') ||
+          /font-weight\s*:\s*(normal|[1-4]00)\b/.test(styleAttr))
+      ) {
+        unwrapElement(el);
+        continue;
+      }
+
+      // Preserve semantic bold/italic expressed solely via CSS on <span> (Google Docs / Word)
+      if (tag === 'SPAN') {
+        const isBold =
+          /font-weight\s*:\s*(bold|bolder|[6-9]00)\b/.test(styleAttr);
+        const isItalic = /font-style\s*:\s*italic\b/.test(styleAttr);
+        if (isBold || isItalic) {
+          let inner: Node = doc.createDocumentFragment();
+          while (el.firstChild) {
+            inner.appendChild(el.firstChild);
+          }
+          if (isItalic) {
+            const em = doc.createElement('em');
+            em.appendChild(inner);
+            inner = em;
+          }
+          if (isBold) {
+            const strong = doc.createElement('strong');
+            strong.appendChild(inner);
+            inner = strong;
+          }
+          el.parentNode?.replaceChild(inner, el);
+        } else {
+          unwrapElement(el);
+        }
+        continue;
+      }
+
+      // Always unwrap legacy <font> and layout wrapper tags
+      if (
+        tag === 'FONT' ||
+        tag === 'SECTION' ||
+        tag === 'ARTICLE' ||
+        tag === 'HEADER' ||
+        tag === 'FOOTER' ||
+        tag === 'ASIDE' ||
+        tag === 'MAIN' ||
+        tag === 'NAV' ||
+        tag === 'FIGURE' ||
+        tag === 'FIGCAPTION'
+      ) {
+        unwrapElement(el);
+        continue;
+      }
+
+      // Normalize H1 -> H2 and H6 -> H4
+      if (tag === 'H1' || tag === 'H6') {
+        const replacement = doc.createElement(tag === 'H1' ? 'h2' : 'h4');
+        while (el.firstChild) {
+          replacement.appendChild(el.firstChild);
+        }
+        el.parentNode?.replaceChild(replacement, el);
+        continue;
+      }
+
+      // Handle <div>: convert inline-only top-level div to <p>, otherwise unwrap
+      if (tag === 'DIV') {
+        const hasBlockChild = Array.from(el.children).some((child) =>
+          PASTE_BLOCK_TAGS.has(child.tagName.toUpperCase())
+        );
+        const parentTag = el.parentElement?.tagName.toUpperCase() || '';
+        const insideBlock =
+          parentTag !== 'BODY' && PASTE_BLOCK_TAGS.has(parentTag);
+        if (!hasBlockChild && !insideBlock && (el.textContent || '').trim()) {
+          const p = doc.createElement('p');
+          while (el.firstChild) {
+            p.appendChild(el.firstChild);
+          }
+          el.parentNode?.replaceChild(p, el);
+        } else {
+          unwrapElement(el);
+        }
+        continue;
+      }
+
+      // Unwrap block-wrapping or unsafe <a> links
+      if (tag === 'A') {
+        const href = sanitizeSafeUrl(el.getAttribute('href') || '');
+        const wrapsBlock = Array.from(el.querySelectorAll('*')).some((desc) =>
+          PASTE_BLOCK_TAGS.has(desc.tagName.toUpperCase())
+        );
+        if (!href || wrapsBlock) {
+          unwrapElement(el);
+          continue;
+        }
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name !== 'href' && name !== 'target' && name !== 'rel') {
+            el.removeAttribute(attr.name);
+          }
+        }
+        el.setAttribute('href', href);
+        continue;
+      }
+
+      if (!PASTE_KEEP_TAGS.has(tag)) {
+        unwrapElement(el);
+        continue;
+      }
+
+      // Strip all foreign colors, fonts, classes, sizes, inline styles from kept elements
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (tag === 'IMG' && (name === 'src' || name === 'alt' || name === 'title')) {
+          continue;
+        }
+        el.removeAttribute(attr.name);
+      }
+      if (tag === 'IMG') {
+        const safeSrc = sanitizeSafeUrl(el.getAttribute('src') || '');
+        if (!safeSrc) {
+          el.parentNode?.removeChild(el);
+        } else {
+          el.setAttribute('src', safeSrc);
+        }
+      }
+    }
+
+    return sanitizeBlogHtml(body.innerHTML);
+  } catch {
+    return '';
+  }
 }
 
 export function RichTextEditor({
@@ -775,9 +1163,21 @@ export function RichTextEditor({
         savedRange.insertNode(anchor);
       }
 
-      // Restore cursor right after inserted link
+      // Insert separating space after newly inserted <a> so typing/pasting never continues inside the red link
+      const nextSib = anchor.nextSibling;
+      let cursorAnchor: Node = anchor;
+      if (
+        !nextSib ||
+        nextSib.nodeType !== Node.TEXT_NODE ||
+        !/^\s/.test(nextSib.textContent || '')
+      ) {
+        const spaceNode = document.createTextNode(' ');
+        anchor.parentNode?.insertBefore(spaceNode, nextSib);
+        cursorAnchor = spaceNode;
+      }
+
       const afterRange = document.createRange();
-      afterRange.setStartAfter(anchor);
+      afterRange.setStartAfter(cursorAnchor);
       afterRange.collapse(true);
       savedRangeRef.current = afterRange;
       activeChunkIdxRef.current = targetIdx;
@@ -1230,8 +1630,8 @@ export function RichTextEditor({
 
           <span className="w-px h-5 bg-slate-200 mx-1" />
 
-          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('foreColor', '#0F172A')} title="Text Color" className="p-1.5 rounded hover:bg-slate-100 font-bold text-xs underline decoration-slate-900">
-            A
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('removeFormat')} title="Clear Inline Color & Formatting" className="p-1.5 rounded hover:bg-slate-100">
+            <RemoveFormatting className="w-4 h-4" />
           </button>
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('hiliteColor', '#FEF3C7')} title="Highlight" className="p-1.5 rounded hover:bg-slate-100">
             <Highlighter className="w-4 h-4" />

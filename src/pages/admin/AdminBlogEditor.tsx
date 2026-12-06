@@ -167,6 +167,32 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
   useEffect(() => {
     setSavedId(blogId);
     if (!blogId) {
+      setTitle('');
+      setSlug('');
+      setSlugLocked(false);
+      setExcerpt('');
+      setContentHtml('');
+      setStatus('draft');
+      setScheduledAt('');
+      setTagsList([]);
+      setTagDraft('');
+      setSelectedExtraCatIds([]);
+      setFeaturedImage('');
+      setFeaturedImageAlt('');
+      setFeaturedImageTitle('');
+      setMetaTitle('');
+      setMetaDescription('');
+      setFocusKeyword('');
+      setPrimaryKeyword('');
+      setCanonicalUrl('');
+      setRobots('index,follow');
+      setOgTitle('');
+      setOgDescription('');
+      setOgImage('');
+      setFaqs([]);
+      setCtaEnabled(true);
+      setInlineFormEnabled(true);
+      setNotice(null);
       setLoading(false);
       return;
     }
@@ -191,7 +217,11 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
         setMetaTitle(b.metaTitle);
         setMetaDescription(b.metaDescription);
         setFocusKeyword(b.focusKeyword);
-        setPrimaryKeyword(b.focusKeyword);
+        setPrimaryKeyword(
+          (b.focusKeyword || '')
+            .split(/[,;\n]+/)[0]
+            ?.trim() || ''
+        );
         setCanonicalUrl(b.canonicalUrl);
         setRobots(b.robots);
         setOgTitle(b.ogTitle);
@@ -1047,41 +1077,56 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-sm font-semibold text-slate-800">
-                      Focus Keyword <span className="text-[#DC2626]">*</span>
+                      Focus Keywords <span className="text-[#DC2626]">*</span>
                     </label>
                     <span
                       className={`text-xs font-semibold tabular-nums ${
-                        focusKeyword.length > 300 ? 'text-red-600' : 'text-slate-400'
+                        focusKeyword.length > 500 ? 'text-red-600' : 'text-slate-400'
                       }`}
                     >
-                      {focusKeyword.length}/300
+                      {focusKeyword.length}/500
                     </span>
                   </div>
                   <input
                     type="text"
+                    maxLength={500}
                     value={focusKeyword}
                     onChange={(e) => {
-                      setFocusKeyword(e.target.value);
-                      setPrimaryKeyword(e.target.value);
+                      const next = e.target.value;
+                      setFocusKeyword(next);
+                      const first = next.split(/[,;\n]+/)[0]?.trim() || '';
+                      setPrimaryKeyword(first);
                     }}
-                    placeholder="e.g. online MBA course 2025"
+                    placeholder="e.g. online manipal ugc approval, online manipal degree valid"
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Separate multiple keywords with commas. All keywords are analyzed in SEO checks.
+                  </p>
                 </div>
 
                 <div>
                   <label className="block text-sm font-semibold text-slate-800 mb-1.5">
                     Primary Keyword{' '}
-                    <span className="text-slate-400 font-normal">(SEO Analytics)</span>
+                    <span className="text-slate-400 font-normal">(Main SEO Target)</span>
                   </label>
                   <input
                     type="text"
+                    maxLength={200}
                     value={primaryKeyword}
                     onChange={(e) => {
-                      setPrimaryKeyword(e.target.value);
-                      setFocusKeyword(e.target.value);
+                      const main = e.target.value;
+                      setPrimaryKeyword(main);
+                      const extras = focusKeyword
+                        .split(/[,;\n]+/)
+                        .slice(1)
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      setFocusKeyword(
+                        [main.trim(), ...extras].filter(Boolean).join(', ')
+                      );
                     }}
-                    placeholder="Primary target keyword"
+                    placeholder="Main target keyword phrase"
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
                   />
                 </div>
@@ -1134,7 +1179,7 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                         Canonical URL (optional)
                       </label>
                       <input
-                        type="url"
+                        type="text"
                         value={canonicalUrl}
                         onChange={(e) => setCanonicalUrl(e.target.value)}
                         placeholder="Auto-generated from /blogs/slug/"

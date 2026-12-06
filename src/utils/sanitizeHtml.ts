@@ -44,7 +44,6 @@ const ALLOWED_ATTR = [
   'width',
   'height',
   'id',
-  'class',
   'style',
   'data-cms-block',
   'data-cta-text',
@@ -52,6 +51,53 @@ const ALLOWED_ATTR = [
   'data-form-subtext',
   'loading',
 ];
+
+let hooksRegistered = false;
+
+function ensurePurifyHooks(): void {
+  if (hooksRegistered || typeof window === 'undefined') return;
+  hooksRegistered = true;
+
+  // Strip copied foreign inline colors, fonts, backgrounds & sizes — keep only safe alignment & soft highlight
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node instanceof Element) {
+      node.removeAttribute('class');
+      node.removeAttribute('color');
+      node.removeAttribute('bgcolor');
+      node.removeAttribute('face');
+
+      if (node.hasAttribute('style')) {
+        const rawStyle = node.getAttribute('style') || '';
+        const safeDecls: string[] = [];
+
+        for (const decl of rawStyle.split(';')) {
+          const idx = decl.indexOf(':');
+          if (idx === -1) continue;
+          const prop = decl.slice(0, idx).trim().toLowerCase();
+          const val = decl.slice(idx + 1).trim();
+
+          if (
+            prop === 'text-align' &&
+            /^(left|center|right|justify)$/i.test(val)
+          ) {
+            safeDecls.push(`text-align: ${val.toLowerCase()}`);
+          } else if (
+            prop === 'background-color' &&
+            /^(#fef3c7|rgb\(\s*254\s*,\s*243\s*,\s*199\s*\))$/i.test(val)
+          ) {
+            safeDecls.push('background-color: #FEF3C7');
+          }
+        }
+
+        if (safeDecls.length > 0) {
+          node.setAttribute('style', safeDecls.join('; '));
+        } else {
+          node.removeAttribute('style');
+        }
+      }
+    }
+  });
+}
 
 export function sanitizeSafeUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -76,6 +122,7 @@ export function sanitizeSafeUrl(rawUrl: string): string {
 
 export function sanitizeBlogHtml(dirtyHtml: string): string {
   if (!dirtyHtml) return '';
+  ensurePurifyHooks();
   return DOMPurify.sanitize(dirtyHtml, {
     ALLOWED_TAGS,
     ALLOWED_ATTR,

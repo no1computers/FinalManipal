@@ -407,7 +407,7 @@ export function BlogPostPage({
                 return (
                   <div
                     key={`html-${idx}`}
-                    className="prose prose-neutral max-w-none
+                    className="prose prose-neutral max-w-none text-neutral-700
                       [&_h2]:font-serif [&_h2]:text-2xl [&_h2]:sm:text-3xl [&_h2]:font-semibold [&_h2]:text-neutral-950 [&_h2]:mt-8 [&_h2]:mb-3 [&_h2]:scroll-mt-28
                       [&_h3]:font-serif [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:text-neutral-900 [&_h3]:mt-6 [&_h3]:mb-2.5 [&_h3]:scroll-mt-28
                       [&_h4]:font-semibold [&_h4]:text-lg [&_h4]:text-neutral-900 [&_h4]:mt-5 [&_h4]:mb-2 [&_h4]:scroll-mt-28

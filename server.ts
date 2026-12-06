@@ -1091,7 +1091,7 @@ const blogUpsertSchema = z.object({
   featuredImageTitle: z.string().trim().max(300).default(''),
   metaTitle: z.string().trim().max(220).default(''),
   metaDescription: z.string().trim().max(500).default(''),
-  focusKeyword: z.string().trim().max(300).default(''),
+  focusKeyword: z.string().trim().max(500).default(''),
   canonicalUrl: z
     .string()
     .trim()
@@ -1854,7 +1854,7 @@ async function startServer() {
       featuredImageTitle: sanitizePlainText(data.featuredImageTitle, 300),
       metaTitle: sanitizePlainText(data.metaTitle || data.title, 220),
       metaDescription: sanitizePlainText(data.metaDescription || data.excerpt, 500),
-      focusKeyword: sanitizePlainText(data.focusKeyword, 300),
+      focusKeyword: sanitizePlainText(data.focusKeyword, 500),
       canonicalUrl: data.canonicalUrl,
       robots: effectiveStatus === 'published' ? data.robots : 'noindex,nofollow',
       ogTitle: sanitizePlainText(data.ogTitle || data.metaTitle || data.title, 220),
@@ -1948,7 +1948,7 @@ async function startServer() {
       featuredImageTitle: sanitizePlainText(data.featuredImageTitle, 300),
       metaTitle: sanitizePlainText(data.metaTitle || data.title, 220),
       metaDescription: sanitizePlainText(data.metaDescription || data.excerpt, 500),
-      focusKeyword: sanitizePlainText(data.focusKeyword, 300),
+      focusKeyword: sanitizePlainText(data.focusKeyword, 500),
       canonicalUrl: data.canonicalUrl,
       robots: effectiveStatus === 'published' ? data.robots : 'noindex,nofollow',
       ogTitle: sanitizePlainText(data.ogTitle || data.metaTitle || data.title, 220),
