@@ -28,6 +28,8 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
     hasServiceRole: boolean;
     leadsReadable: boolean;
     extendedColumnsPresent: boolean;
+    blogsExtendedColumnsPresent?: boolean;
+    mediaTablePresent?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -113,30 +115,36 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       </div>
 
       {/* Supabase Schema/RLS Status Banner if action needed */}
-      {supaStatus && (!supaStatus.extendedColumnsPresent || !supaStatus.hasServiceRole) && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div className="text-xs sm:text-sm text-amber-900 space-y-1">
-              <div className="font-semibold">Supabase Leads Schema &amp; Admin Key Advisory</div>
-              <p>
-                {!supaStatus.extendedColumnsPresent
-                  ? 'Centralized `public.leads` currently has core columns (`id, name, email, phone, course, created_at`). Run `supabase/migrations/001_centralized_leads_and_cms.sql` in Supabase SQL Editor to enable full `university_slug`, `source_type`, `source_blog_slug`, and `status` tracking + hardened RLS.'
-                  : 'Extended tracking columns are active.'}{' '}
-                {!supaStatus.hasServiceRole &&
-                  'Set `SUPABASE_SERVICE_ROLE_KEY` in server environment secrets for privileged admin reads/exports once RLS is restricted.'}
-              </p>
+      {supaStatus &&
+        (!supaStatus.extendedColumnsPresent ||
+          !supaStatus.hasServiceRole ||
+          supaStatus.blogsExtendedColumnsPresent === false ||
+          supaStatus.mediaTablePresent === false) && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-xs sm:text-sm text-amber-900 space-y-1">
+                <div className="font-semibold">Supabase Cloud Persistence &amp; Schema Advisory</div>
+                <p>
+                  {(!supaStatus.extendedColumnsPresent ||
+                    supaStatus.blogsExtendedColumnsPresent === false ||
+                    supaStatus.mediaTablePresent === false)
+                    ? 'Some Supabase columns or the blog_media table are missing. Run `supabase/migrations/001_centralized_leads_and_cms.sql` in Supabase SQL Editor so leads, blog images, FAQs, and uploaded media persist reliably.'
+                    : 'All Supabase lead, blog, and media schemas are active.'}{' '}
+                  {!supaStatus.hasServiceRole &&
+                    'Set `SUPABASE_SERVICE_ROLE_KEY` in Render Environment Variables so new blogs and uploaded images never disappear after server restarts.'}
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/admin/settings')}
+              className="text-xs font-semibold text-amber-900 underline shrink-0"
+            >
+              View SQL
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('/admin/settings')}
-            className="text-xs font-semibold text-amber-900 underline shrink-0"
-          >
-            View SQL
-          </button>
-        </div>
-      )}
+        )}
 
       {/* Stat Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-4">

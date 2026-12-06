@@ -9,12 +9,23 @@ export function AdminMediaLibrary() {
   const [alt, setAlt] = useState('');
   const [title, setTitle] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<MediaAsset | null>(null);
-  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [mediaCloudIssue, setMediaCloudIssue] = useState<string>('');
 
   const load = () => {
-    adminCmsApi
-      .getMedia()
-      .then((r) => setMedia(r.media))
+    Promise.all([
+      adminCmsApi.getMedia(),
+      adminCmsApi.getSupabaseStatus().catch(() => null),
+    ])
+      .then(([r, sRes]) => {
+        setMedia(r.media);
+        if (sRes) {
+          const issues: string[] = [];
+          if (!sRes.hasServiceRole) issues.push('SUPABASE_SERVICE_ROLE_KEY is not set');
+          if (sRes.mediaTablePresent === false) issues.push('public.blog_media table SQL is not applied yet');
+          setMediaCloudIssue(issues.join(' and '));
+        }
+      })
       .catch((err) =>
         setNotice({
           type: 'err',
@@ -26,6 +37,15 @@ export function AdminMediaLibrary() {
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDeleteTarget(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [deleteTarget]);
 
   const copyUrlSafely = async (url: string) => {
     try {
@@ -63,13 +83,20 @@ export function AdminMediaLibrary() {
       reader.onload = async () => {
         if (typeof reader.result !== 'string') return;
         try {
-          await adminCmsApi.uploadMedia({
+          const res = await adminCmsApi.uploadMedia({
             filename: file.name,
             dataUrl: reader.result,
             alt: alt || file.name.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
             title: title || file.name.replace(/\.[^.]+$/, ''),
           });
-          setNotice({ type: 'ok', text: `Uploaded ${file.name}.` });
+          if (res.cloudSync && !res.cloudSync.synced) {
+            setNotice({
+              type: 'warn',
+              text: `Uploaded ${file.name} locally, NOT backed up to Supabase (${res.cloudSync.reason || 'check SUPABASE_SERVICE_ROLE_KEY & migration SQL'}).`,
+            });
+          } else {
+            setNotice({ type: 'ok', text: `Uploaded ${file.name} and synced to Supabase cloud.` });
+          }
           setAlt('');
           setTitle('');
           load();
@@ -111,16 +138,24 @@ export function AdminMediaLibrary() {
         </p>
       </div>
 
+      {mediaCloudIssue && (
+        <div className="px-4 py-3 rounded-xl text-xs font-medium bg-amber-50 border border-amber-200 text-amber-900">
+          Cloud Media Backup Warning: {mediaCloudIssue}. Without cloud media backup, uploaded images can disappear when Render restarts the server. Check Settings &amp; SQL Migration.
+        </div>
+      )}
+
       {notice && (
         <div
           className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
             notice.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-700'
+              : notice.type === 'warn'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-red-50 border-red-200 text-red-700'
           }`}
         >
           <span>{notice.text}</span>
-          <button type="button" onClick={() => setNotice(null)} className="underline ml-4">
+          <button type="button" onClick={() => setNotice(null)} className="underline ml-4 shrink-0">
             Dismiss
           </button>
         </div>
@@ -206,7 +241,12 @@ export function AdminMediaLibrary() {
       )}
 
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
             <h3 className="font-serif font-semibold text-xl text-neutral-950">Delete Media Asset?</h3>
             <p className="mt-2 text-sm text-neutral-600">

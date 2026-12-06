@@ -109,3 +109,19 @@ ALTER TABLE public.blog_admins
   ADD COLUMN IF NOT EXISTS recovery_hash TEXT,
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
 
+-- 6. Persistent Media Library table so uploaded blog images survive container restarts
+CREATE TABLE IF NOT EXISTS public.blog_media (
+  id TEXT PRIMARY KEY,
+  website_id TEXT NOT NULL DEFAULT 'manipal',
+  filename TEXT NOT NULL,
+  url TEXT NOT NULL,
+  data_url TEXT,
+  alt TEXT DEFAULT '',
+  title TEXT DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_blog_media_website_filename
+  ON public.blog_media (website_id, filename);

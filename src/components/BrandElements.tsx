@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { GraduationCap } from 'lucide-react';
 
 export function ManipalLogo({ compact = false }: { compact?: boolean }) {
@@ -44,6 +44,10 @@ export function SafeImage({
   ...props
 }: SafeImageProps) {
   const [errored, setErrored] = useState(false);
+
+  useEffect(() => {
+    setErrored(false);
+  }, [src]);
 
   if (errored || !src) {
     return (

@@ -96,6 +96,12 @@ export const publicCmsApi = {
 };
 
 // Protected Admin CMS API
+export interface CloudSyncStatus {
+  synced: boolean;
+  partialSchema?: boolean;
+  reason?: string;
+}
+
 export interface AdminStats {
   totalBlogs: number;
   publishedBlogs: number;
@@ -121,28 +127,40 @@ export const adminCmsApi = {
   },
   getBlog: (id: string) => requestJson<{ blog: BlogPost }>(`/api/admin/blogs/${encodeURIComponent(id)}`),
   createBlog: (payload: Record<string, unknown>) =>
-    requestJson<{ blog: BlogPost }>('/api/admin/blogs', {
+    requestJson<{ blog: BlogPost; cloudSync?: CloudSyncStatus }>('/api/admin/blogs', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateBlog: (id: string, payload: Record<string, unknown>) =>
-    requestJson<{ blog: BlogPost }>(`/api/admin/blogs/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
+    requestJson<{ blog: BlogPost; cloudSync?: CloudSyncStatus }>(
+      `/api/admin/blogs/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
   updateBlogStatus: (id: string, status: string, scheduledAt?: string | null) =>
-    requestJson<{ blog: BlogPost }>(`/api/admin/blogs/${encodeURIComponent(id)}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status, scheduledAt }),
-    }),
+    requestJson<{ blog: BlogPost; cloudSync?: CloudSyncStatus }>(
+      `/api/admin/blogs/${encodeURIComponent(id)}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status, scheduledAt }),
+      }
+    ),
   duplicateBlog: (id: string) =>
-    requestJson<{ blog: BlogPost }>(`/api/admin/blogs/${encodeURIComponent(id)}/duplicate`, {
-      method: 'POST',
-    }),
+    requestJson<{ blog: BlogPost; cloudSync?: CloudSyncStatus }>(
+      `/api/admin/blogs/${encodeURIComponent(id)}/duplicate`,
+      {
+        method: 'POST',
+      }
+    ),
   deleteBlog: (id: string) =>
-    requestJson<{ ok: boolean }>(`/api/admin/blogs/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+    requestJson<{ ok: boolean; cloudSync?: CloudSyncStatus }>(
+      `/api/admin/blogs/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   getCategories: () => requestJson<{ categories: BlogCategory[] }>('/api/admin/categories'),
   createCategory: (payload: { name: string; slug?: string; description: string }) =>
@@ -181,7 +199,7 @@ export const adminCmsApi = {
 
   getMedia: () => requestJson<{ media: MediaAsset[] }>('/api/admin/media'),
   uploadMedia: (payload: { filename: string; dataUrl: string; alt: string; title: string }) =>
-    requestJson<{ asset: MediaAsset }>('/api/admin/media', {
+    requestJson<{ asset: MediaAsset; cloudSync?: CloudSyncStatus }>('/api/admin/media', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -210,6 +228,8 @@ export const adminCmsApi = {
       hasServiceRole: boolean;
       leadsReadable: boolean;
       extendedColumnsPresent: boolean;
+      blogsExtendedColumnsPresent?: boolean;
+      mediaTablePresent?: boolean;
       blogsCloudPersisted?: boolean;
       diagnosticMessage: string;
     }>('/api/admin/supabase-status'),

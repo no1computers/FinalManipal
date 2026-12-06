@@ -389,11 +389,12 @@ export function RichTextEditor({
     return () => document.removeEventListener('selectionchange', handleSelectionChange);
   }, [mode]);
 
-  // Close open dropdown menu on outside click or Escape
+  // Close open dropdown menu on outside click, and close popovers/modals on Escape
   useEffect(() => {
-    if (!openMenu) return;
+    if (!openMenu && !linkPopoverOpen && !leadModalOpen) return;
     const onMouseDown = (e: MouseEvent) => {
       if (
+        openMenu &&
         toolbarContainerRef.current &&
         !toolbarContainerRef.current.contains(e.target as Node)
       ) {
@@ -401,7 +402,12 @@ export function RichTextEditor({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
+      if (e.key === 'Escape') {
+        setOpenMenu(null);
+        setLinkPopoverOpen(false);
+        setLeadModalOpen(false);
+        setEditingLeadSegIdx(null);
+      }
     };
     document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown);
@@ -409,7 +415,7 @@ export function RichTextEditor({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [openMenu]);
+  }, [openMenu, linkPopoverOpen, leadModalOpen]);
 
   const commitChunkChange = useCallback(
     (segIdx: number, nextChunkHtml: string, syncDom = false) => {
@@ -1196,7 +1202,7 @@ export function RichTextEditor({
             onChange={(e) => {
               const tag = e.target.value;
               setBlockFormat(tag);
-              exec('formatBlock', tag);
+              exec('formatBlock', `<${tag}>`);
             }}
             className="px-2.5 py-1 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-md focus:outline-none"
           >

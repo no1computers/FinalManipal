@@ -5,6 +5,8 @@ import type { AdminUserPublic, CmsSettings } from '../../types/cms';
 
 const MIGRATION_SQL_PREVIEW = `-- Run in Supabase SQL Editor (https://alczjjbvtiepelkttarr.supabase.co)
 ALTER TABLE public.leads
+  ADD COLUMN IF NOT EXISTS website_source TEXT DEFAULT 'manipal',
+  ADD COLUMN IF NOT EXISTS message TEXT,
   ADD COLUMN IF NOT EXISTS ref_id TEXT,
   ADD COLUMN IF NOT EXISTS university_name TEXT DEFAULT 'Online Manipal',
   ADD COLUMN IF NOT EXISTS university_slug TEXT DEFAULT 'online-manipal',
@@ -32,7 +34,55 @@ CREATE POLICY "leads_public_insert"
 
 INSERT INTO public.websites (website_id)
 VALUES ('manipal')
-ON CONFLICT (website_id) DO NOTHING;`;
+ON CONFLICT (website_id) DO NOTHING;
+
+ALTER TABLE public.blog_posts
+  ADD COLUMN IF NOT EXISTS featured_image TEXT,
+  ADD COLUMN IF NOT EXISTS featured_image_alt TEXT,
+  ADD COLUMN IF NOT EXISTS featured_image_title TEXT,
+  ADD COLUMN IF NOT EXISTS category TEXT,
+  ADD COLUMN IF NOT EXISTS category_slug TEXT,
+  ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS author TEXT,
+  ADD COLUMN IF NOT EXISTS author_id TEXT,
+  ADD COLUMN IF NOT EXISTS og_title TEXT,
+  ADD COLUMN IF NOT EXISTS og_description TEXT,
+  ADD COLUMN IF NOT EXISTS og_image TEXT,
+  ADD COLUMN IF NOT EXISTS robots TEXT DEFAULT 'index,follow',
+  ADD COLUMN IF NOT EXISTS faqs JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS cta_enabled BOOLEAN DEFAULT true,
+  ADD COLUMN IF NOT EXISTS cta_text TEXT,
+  ADD COLUMN IF NOT EXISTS cta_heading TEXT,
+  ADD COLUMN IF NOT EXISTS cta_description TEXT,
+  ADD COLUMN IF NOT EXISTS cta_button_text TEXT,
+  ADD COLUMN IF NOT EXISTS inline_form_enabled BOOLEAN DEFAULT true,
+  ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
+
+ALTER TABLE public.blog_admins
+  ADD COLUMN IF NOT EXISTS id TEXT,
+  ADD COLUMN IF NOT EXISTS name TEXT,
+  ADD COLUMN IF NOT EXISTS email TEXT,
+  ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'super_admin',
+  ADD COLUMN IF NOT EXISTS password_hash TEXT,
+  ADD COLUMN IF NOT EXISTS password_salt TEXT,
+  ADD COLUMN IF NOT EXISTS recovery_hash TEXT,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS public.blog_media (
+  id TEXT PRIMARY KEY,
+  website_id TEXT NOT NULL DEFAULT 'manipal',
+  filename TEXT NOT NULL,
+  url TEXT NOT NULL,
+  data_url TEXT,
+  alt TEXT DEFAULT '',
+  title TEXT DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_blog_media_website_filename
+  ON public.blog_media (website_id, filename);`;
 
 export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic }) {
   const [settings, setSettings] = useState<CmsSettings | null>(null);
@@ -41,6 +91,8 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
     hasServiceRole: boolean;
     leadsReadable: boolean;
     extendedColumnsPresent: boolean;
+    blogsExtendedColumnsPresent?: boolean;
+    mediaTablePresent?: boolean;
     diagnosticMessage: string;
   } | null>(null);
 
@@ -301,10 +353,22 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
                   {supaStatus.leadsReadable ? 'Connected' : 'Blocked'}
                 </div>
                 <div>
-                  <strong>Extended Tracking Columns:</strong>{' '}
+                  <strong>Leads Extended Columns:</strong>{' '}
                   {supaStatus.extendedColumnsPresent
                     ? 'Active (Full Schema)'
                     : 'Pending SQL Migration (Core Fallback Active)'}
+                </div>
+                <div>
+                  <strong>Blog Posts Cloud Schema:</strong>{' '}
+                  {supaStatus.blogsExtendedColumnsPresent
+                    ? 'Active (Images, FAQs & SEO Persisted)'
+                    : 'Pending SQL Migration (Run SQL below)'}
+                </div>
+                <div>
+                  <strong>Media Cloud Table:</strong>{' '}
+                  {supaStatus.mediaTablePresent
+                    ? 'Active (blog_media ready)'
+                    : 'Pending SQL Migration (Run SQL below)'}
                 </div>
                 <div>
                   <strong>Server Service Role Key:</strong>{' '}

@@ -22,7 +22,7 @@ import type { AdminUserRecord } from './server/store.ts';
 import { isSafeUrlOrPath, sanitizePlainText, sanitizeServerHtml } from './server/sanitize.ts';
 import { isValidSlug, slugify } from './src/utils/seoHelpers.ts';
 import { COURSES } from './src/data/manipalData.ts';
-import type { BlogPost, BlogStatus, LeadRecord } from './src/types/cms.ts';
+import type { BlogPost, BlogStatus, LeadRecord, MediaAsset } from './src/types/cms.ts';
 
 dotenv.config();
 
@@ -291,8 +291,19 @@ async function hydrateSingleAdminFromSupabase(db: ReturnType<typeof readDb>): Pr
   }
 }
 
-async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<void> {
-  if (!SUPABASE_SERVICE_ROLE_KEY) return;
+interface CloudSyncResult {
+  synced: boolean;
+  partialSchema?: boolean;
+  reason?: string;
+}
+
+async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<CloudSyncResult> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return {
+      synced: false,
+      reason: 'SUPABASE_SERVICE_ROLE_KEY is not configured in server environment variables.',
+    };
+  }
   try {
     const supa = getServerSupabaseClient();
     await supa.from('websites').upsert([{ website_id: 'manipal' }], { onConflict: 'website_id' });
@@ -337,86 +348,242 @@ async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<void> {
       .from('blog_posts')
       .upsert([extendedRow], { onConflict: 'id' });
 
-    if (extErr) {
-      const { error: midErr } = await supa.from('blog_posts').upsert(
-        [
-          {
-            id: blog.id,
-            website_id: 'manipal',
-            title: blog.title,
-            slug: blog.slug,
-            excerpt: blog.excerpt,
-            content: blog.contentHtml,
-            status: blog.status,
-            meta_title: blog.metaTitle,
-            meta_description: blog.metaDescription,
-            focus_keyword: blog.focusKeyword,
-            canonical_url: blog.canonicalUrl,
-            published_at: blog.publishedAt,
-            updated_at: blog.updatedAt,
-            featured_image: blog.featuredImage,
-            featured_image_alt: blog.featuredImageAlt,
-            featured_image_title: blog.featuredImageTitle,
-            category: blog.categoryName,
-            category_slug: blog.categorySlug,
-            tags: blog.tags,
-            author: blog.authorName,
-            author_id: blog.authorId,
-            og_title: blog.ogTitle,
-            og_description: blog.ogDescription,
-            og_image: blog.ogImage,
-            robots: blog.robots,
-            faqs: blog.faqs,
-            cta_enabled: blog.ctaEnabled,
-            cta_text: blog.ctaButtonText,
-            scheduled_at: blog.scheduledAt,
-          },
-        ],
-        { onConflict: 'id' }
-      );
-      if (midErr) {
-        await supa.from('blog_posts').upsert(
-          [
-            {
-              id: blog.id,
-              website_id: 'manipal',
-              title: blog.title,
-              slug: blog.slug,
-              excerpt: blog.excerpt,
-              content: blog.contentHtml,
-              status: blog.status,
-              meta_title: blog.metaTitle,
-              meta_description: blog.metaDescription,
-              focus_keyword: blog.focusKeyword,
-              canonical_url: blog.canonicalUrl,
-              published_at: blog.publishedAt,
-              updated_at: blog.updatedAt,
-            },
-          ],
-          { onConflict: 'id' }
-        );
-      }
+    if (!extErr) {
+      return { synced: true };
     }
-  } catch {
-    // Non-blocking remote mirror
+
+    const { error: midErr } = await supa.from('blog_posts').upsert(
+      [
+        {
+          id: blog.id,
+          website_id: 'manipal',
+          title: blog.title,
+          slug: blog.slug,
+          excerpt: blog.excerpt,
+          content: blog.contentHtml,
+          status: blog.status,
+          meta_title: blog.metaTitle,
+          meta_description: blog.metaDescription,
+          focus_keyword: blog.focusKeyword,
+          canonical_url: blog.canonicalUrl,
+          published_at: blog.publishedAt,
+          updated_at: blog.updatedAt,
+          featured_image: blog.featuredImage,
+          featured_image_alt: blog.featuredImageAlt,
+          featured_image_title: blog.featuredImageTitle,
+          category: blog.categoryName,
+          category_slug: blog.categorySlug,
+          tags: blog.tags,
+          author: blog.authorName,
+          author_id: blog.authorId,
+          og_title: blog.ogTitle,
+          og_description: blog.ogDescription,
+          og_image: blog.ogImage,
+          robots: blog.robots,
+          faqs: blog.faqs,
+          cta_enabled: blog.ctaEnabled,
+          cta_text: blog.ctaButtonText,
+          scheduled_at: blog.scheduledAt,
+        },
+      ],
+      { onConflict: 'id' }
+    );
+    if (!midErr) {
+      return { synced: true, partialSchema: true, reason: extErr.message };
+    }
+
+    const { error: coreErr } = await supa.from('blog_posts').upsert(
+      [
+        {
+          id: blog.id,
+          website_id: 'manipal',
+          title: blog.title,
+          slug: blog.slug,
+          excerpt: blog.excerpt,
+          content: blog.contentHtml,
+          status: blog.status,
+          meta_title: blog.metaTitle,
+          meta_description: blog.metaDescription,
+          focus_keyword: blog.focusKeyword,
+          canonical_url: blog.canonicalUrl,
+          published_at: blog.publishedAt,
+          updated_at: blog.updatedAt,
+        },
+      ],
+      { onConflict: 'id' }
+    );
+    if (!coreErr) {
+      return {
+        synced: true,
+        partialSchema: true,
+        reason: 'Run supabase/migrations/001_centralized_leads_and_cms.sql so featured_image, FAQs, and tags also persist in Supabase.',
+      };
+    }
+
+    return { synced: false, reason: coreErr.message || midErr.message || extErr.message };
+  } catch (err) {
+    return {
+      synced: false,
+      reason: err instanceof Error ? err.message : 'Supabase sync failed',
+    };
   }
 }
 
-async function deleteBlogFromSupabaseIfPermitted(blogId: string): Promise<void> {
+async function deleteBlogFromSupabaseIfPermitted(blogId: string): Promise<CloudSyncResult> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return { synced: false, reason: 'SUPABASE_SERVICE_ROLE_KEY not configured.' };
+  }
+  try {
+    const supa = getServerSupabaseClient();
+    const { error } = await supa
+      .from('blog_posts')
+      .delete()
+      .eq('id', blogId)
+      .eq('website_id', 'manipal');
+    if (error) return { synced: false, reason: error.message };
+    return { synced: true };
+  } catch (err) {
+    return {
+      synced: false,
+      reason: err instanceof Error ? err.message : 'Supabase delete failed',
+    };
+  }
+}
+
+async function syncMediaToSupabaseIfPermitted(asset: MediaAsset): Promise<CloudSyncResult> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return {
+      synced: false,
+      reason: 'SUPABASE_SERVICE_ROLE_KEY is not configured in server environment variables.',
+    };
+  }
+  if (!asset.dataUrl) {
+    return { synced: false, reason: 'Asset binary data exceeds inline cloud backup limit.' };
+  }
+  try {
+    const supa = getServerSupabaseClient();
+    const { error } = await supa.from('blog_media').upsert(
+      [
+        {
+          id: asset.id,
+          website_id: 'manipal',
+          filename: asset.filename,
+          url: asset.url,
+          data_url: asset.dataUrl,
+          alt: asset.alt,
+          title: asset.title,
+          mime_type: asset.mimeType,
+          size_bytes: asset.sizeBytes,
+          created_at: asset.createdAt,
+        },
+      ],
+      { onConflict: 'id' }
+    );
+    if (error) {
+      return { synced: false, reason: error.message };
+    }
+    return { synced: true };
+  } catch (err) {
+    return {
+      synced: false,
+      reason: err instanceof Error ? err.message : 'Media cloud sync failed',
+    };
+  }
+}
+
+async function deleteMediaFromSupabaseIfPermitted(mediaId: string): Promise<void> {
   if (!SUPABASE_SERVICE_ROLE_KEY) return;
   try {
     const supa = getServerSupabaseClient();
-    await supa.from('blog_posts').delete().eq('id', blogId).eq('website_id', 'manipal');
+    await supa.from('blog_media').delete().eq('id', mediaId).eq('website_id', 'manipal');
   } catch {
-    // Non-blocking remote delete
+    // Non-blocking
   }
+}
+
+function restoreMediaFileToDiskIfSafe(filename: string, dataUrl: string): boolean {
+  if (!/^[a-z0-9._-]+$/i.test(filename)) return false;
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return false;
+  const destPath = path.resolve(UPLOAD_ROOT, filename);
+  if (!destPath.startsWith(UPLOAD_ROOT + path.sep)) return false;
+  if (!fs.existsSync(destPath)) {
+    fs.writeFileSync(destPath, Buffer.from(match[2], 'base64'));
+  }
+  return true;
 }
 
 async function hydrateCmsFromSupabase(): Promise<void> {
   const db = readDb();
   if (!SUPABASE_SERVICE_ROLE_KEY) return;
+  const supa = getServerSupabaseClient();
+
+  // 1. Hydrate uploaded Media Library from blog_media so uploaded banners survive restarts
   try {
-    const supa = getServerSupabaseClient();
+    const { data: mediaRows, error: mediaErr } = await supa
+      .from('blog_media')
+      .select('*')
+      .eq('website_id', 'manipal')
+      .order('created_at', { ascending: false })
+      .limit(300);
+
+    if (!mediaErr && Array.isArray(mediaRows)) {
+      let mediaChanged = false;
+      const remoteMediaIds = new Set<string>();
+      for (const rawM of mediaRows) {
+        const m = rawM as Record<string, unknown>;
+        if (typeof m.id !== 'string' || typeof m.filename !== 'string' || typeof m.url !== 'string') {
+          continue;
+        }
+        remoteMediaIds.add(m.id);
+        const dataUrl = typeof m.data_url === 'string' ? m.data_url : undefined;
+        if (dataUrl && m.url.startsWith('/uploads/media/')) {
+          restoreMediaFileToDiskIfSafe(m.filename, dataUrl);
+        }
+        const existingIdx = db.media.findIndex(
+          (item) => item.id === m.id || item.filename === m.filename
+        );
+        if (existingIdx === -1) {
+          db.media.unshift({
+            id: m.id,
+            filename: m.filename,
+            url: m.url,
+            dataUrl,
+            alt: typeof m.alt === 'string' ? m.alt : '',
+            title: typeof m.title === 'string' ? m.title : m.filename,
+            mimeType: typeof m.mime_type === 'string' ? m.mime_type : 'image/jpeg',
+            sizeBytes: typeof m.size_bytes === 'number' ? m.size_bytes : 0,
+            createdAt:
+              typeof m.created_at === 'string' && m.created_at
+                ? m.created_at
+                : new Date().toISOString(),
+          });
+          mediaChanged = true;
+        } else if (dataUrl && !db.media[existingIdx].dataUrl) {
+          db.media[existingIdx].dataUrl = dataUrl;
+          mediaChanged = true;
+        }
+      }
+      if (mediaChanged) {
+        writeDb(db);
+      }
+      // Backfill local uploaded media missing in Supabase
+      for (const localAsset of db.media) {
+        if (
+          localAsset.url.startsWith('/uploads/media/') &&
+          localAsset.dataUrl &&
+          !remoteMediaIds.has(localAsset.id)
+        ) {
+          await syncMediaToSupabaseIfPermitted(localAsset);
+        }
+      }
+    }
+  } catch {
+    // Non-blocking media hydration (table may not exist before migration)
+  }
+
+  // 2. Hydrate blog_posts & reconstruct missing categories/authors cleanly
+  try {
     const { data, error } = await supa
       .from('blog_posts')
       .select('*')
@@ -442,22 +609,70 @@ async function hydrateCmsFromSupabase(): Promise<void> {
       const existingIdx = db.blogs.findIndex(
         (b) => b.id === row.id || b.slug.toLowerCase() === String(row.slug).toLowerCase()
       );
-      const localUpdated =
-        existingIdx >= 0 ? Date.parse(db.blogs[existingIdx].updatedAt || '') || 0 : -1;
+      const existingBlog = existingIdx >= 0 ? db.blogs[existingIdx] : undefined;
+      const localUpdated = existingBlog ? Date.parse(existingBlog.updatedAt || '') || 0 : -1;
 
       if (existingIdx === -1 || remoteUpdated > localUpdated) {
-        const matchedCat =
-          db.categories.find(
-            (c) =>
-              c.slug === row.category_slug ||
-              c.name.toLowerCase() === String(row.category || '').toLowerCase()
-          ) || db.categories[0];
-        const matchedAuthor =
-          db.authors.find(
-            (a) =>
-              a.id === row.author_id ||
-              a.name.toLowerCase() === String(row.author || '').toLowerCase()
-          ) || db.authors[0];
+        const remoteCatSlug =
+          typeof row.category_slug === 'string' && row.category_slug
+            ? row.category_slug.trim().toLowerCase()
+            : '';
+        const remoteCatName =
+          typeof row.category === 'string' && row.category ? row.category.trim() : '';
+
+        let matchedCat = db.categories.find(
+          (c) =>
+            (remoteCatSlug && c.slug === remoteCatSlug) ||
+            (remoteCatName && c.name.toLowerCase() === remoteCatName.toLowerCase())
+        );
+        if (!matchedCat && (remoteCatName || remoteCatSlug)) {
+          const catName = remoteCatName || remoteCatSlug;
+          const catSlug = remoteCatSlug || slugify(catName) || 'general';
+          matchedCat = {
+            id: `cat-${catSlug}`,
+            name: catName,
+            slug: catSlug,
+            description: `${catName} guides and university insights.`,
+            createdAt: new Date().toISOString(),
+          };
+          db.categories.push(matchedCat);
+          changed = true;
+        }
+        if (!matchedCat) {
+          matchedCat =
+            (existingBlog && db.categories.find((c) => c.id === existingBlog.categoryId)) ||
+            db.categories[0];
+        }
+
+        const remoteAuthorId =
+          typeof row.author_id === 'string' && row.author_id ? row.author_id.trim() : '';
+        const remoteAuthorName =
+          typeof row.author === 'string' && row.author ? row.author.trim() : '';
+
+        let matchedAuthor = db.authors.find(
+          (a) =>
+            (remoteAuthorId && a.id === remoteAuthorId) ||
+            (remoteAuthorName && a.name.toLowerCase() === remoteAuthorName.toLowerCase())
+        );
+        if (!matchedAuthor && remoteAuthorName) {
+          matchedAuthor = {
+            id: remoteAuthorId || `auth-${slugify(remoteAuthorName) || crypto.randomUUID().slice(0, 6)}`,
+            name: remoteAuthorName,
+            role: 'Editorial Contributor',
+            bio: 'Publishes verified guidance on Online Manipal degrees and careers.',
+            avatarUrl: '',
+            email: 'editorial@onlinemanipal.edu',
+            createdAt: new Date().toISOString(),
+          };
+          db.authors.push(matchedAuthor);
+          changed = true;
+        }
+        if (!matchedAuthor) {
+          matchedAuthor =
+            (existingBlog && db.authors.find((a) => a.id === existingBlog.authorId)) ||
+            db.authors[0];
+        }
+
         const statusVal =
           row.status === 'published' ||
           row.status === 'draft' ||
@@ -466,40 +681,50 @@ async function hydrateCmsFromSupabase(): Promise<void> {
             ? row.status
             : 'published';
 
+        const hasFeaturedImageCol = 'featured_image' in row;
+        const resolvedFeaturedImage =
+          typeof row.featured_image === 'string' && row.featured_image
+            ? row.featured_image
+            : !hasFeaturedImageCol && existingBlog?.featuredImage
+              ? existingBlog.featuredImage
+              : db.settings.defaultOgImage;
+
+        const hasOgImageCol = 'og_image' in row;
+        const resolvedOgImage =
+          typeof row.og_image === 'string' && row.og_image
+            ? row.og_image
+            : !hasOgImageCol && existingBlog?.ogImage
+              ? existingBlog.ogImage
+              : resolvedFeaturedImage;
+
         const mergedPost: BlogPost = {
           id: row.id,
           websiteId: 'manipal',
           title: row.title,
           slug: row.slug,
-          excerpt: typeof row.excerpt === 'string' ? row.excerpt : '',
+          excerpt: typeof row.excerpt === 'string' ? row.excerpt : existingBlog?.excerpt || '',
           contentHtml:
             typeof row.content === 'string'
               ? sanitizeServerHtml(row.content)
-              : existingIdx >= 0
-                ? db.blogs[existingIdx].contentHtml
-                : '',
+              : existingBlog?.contentHtml || '',
           status: statusVal,
           categoryId: matchedCat.id,
-          categoryName:
-            typeof row.category === 'string' && row.category ? row.category : matchedCat.name,
-          categorySlug:
-            typeof row.category_slug === 'string' && row.category_slug
-              ? row.category_slug
-              : matchedCat.slug,
-          tags: Array.isArray(row.tags) ? row.tags.map(String) : [],
+          categoryName: remoteCatName || matchedCat.name,
+          categorySlug: remoteCatSlug || matchedCat.slug,
+          tags: Array.isArray(row.tags) ? row.tags.map(String) : existingBlog?.tags || [],
           authorId: matchedAuthor.id,
-          authorName:
-            typeof row.author === 'string' && row.author ? row.author : matchedAuthor.name,
+          authorName: remoteAuthorName || matchedAuthor.name,
           authorRole: matchedAuthor.role,
           authorBio: matchedAuthor.bio,
-          featuredImage:
-            typeof row.featured_image === 'string' && row.featured_image
-              ? row.featured_image
-              : db.settings.defaultOgImage,
+          featuredImage: resolvedFeaturedImage,
           featuredImageAlt:
-            typeof row.featured_image_alt === 'string' ? row.featured_image_alt : row.title,
+            typeof row.featured_image_alt === 'string'
+              ? row.featured_image_alt
+              : existingBlog?.featuredImageAlt || row.title,
           featuredImageTitle:
-            typeof row.featured_image_title === 'string' ? row.featured_image_title : row.title,
+            typeof row.featured_image_title === 'string'
+              ? row.featured_image_title
+              : existingBlog?.featuredImageTitle || row.title,
           metaTitle:
             typeof row.meta_title === 'string' && row.meta_title ? row.meta_title : row.title,
           metaDescription:
@@ -507,9 +732,15 @@ async function hydrateCmsFromSupabase(): Promise<void> {
               ? row.meta_description
               : typeof row.excerpt === 'string'
                 ? row.excerpt
-                : '',
-          focusKeyword: typeof row.focus_keyword === 'string' ? row.focus_keyword : '',
-          canonicalUrl: typeof row.canonical_url === 'string' ? row.canonical_url : '',
+                : existingBlog?.metaDescription || '',
+          focusKeyword:
+            typeof row.focus_keyword === 'string'
+              ? row.focus_keyword
+              : existingBlog?.focusKeyword || '',
+          canonicalUrl:
+            typeof row.canonical_url === 'string'
+              ? row.canonical_url
+              : existingBlog?.canonicalUrl || '',
           robots: row.robots === 'noindex,nofollow' ? 'noindex,nofollow' : 'index,follow',
           ogTitle:
             typeof row.og_title === 'string' && row.og_title
@@ -523,36 +754,36 @@ async function hydrateCmsFromSupabase(): Promise<void> {
               : typeof row.meta_description === 'string' && row.meta_description
                 ? row.meta_description
                 : '',
-          ogImage:
-            typeof row.og_image === 'string' && row.og_image
-              ? row.og_image
-              : typeof row.featured_image === 'string' && row.featured_image
-                ? row.featured_image
-                : db.settings.defaultOgImage,
-          faqs: Array.isArray(row.faqs) ? (row.faqs as BlogPost['faqs']) : [],
-          ctaEnabled: typeof row.cta_enabled === 'boolean' ? row.cta_enabled : true,
+          ogImage: resolvedOgImage,
+          faqs: Array.isArray(row.faqs) ? (row.faqs as BlogPost['faqs']) : existingBlog?.faqs || [],
+          ctaEnabled:
+            typeof row.cta_enabled === 'boolean'
+              ? row.cta_enabled
+              : existingBlog?.ctaEnabled ?? true,
           ctaHeading:
             typeof row.cta_heading === 'string' && row.cta_heading
               ? row.cta_heading
-              : db.settings.defaultBlogCtaHeading,
+              : existingBlog?.ctaHeading || db.settings.defaultBlogCtaHeading,
           ctaDescription:
             typeof row.cta_description === 'string' && row.cta_description
               ? row.cta_description
-              : db.settings.defaultBlogCtaDescription,
+              : existingBlog?.ctaDescription || db.settings.defaultBlogCtaDescription,
           ctaButtonText:
             typeof row.cta_button_text === 'string' && row.cta_button_text
               ? row.cta_button_text
               : typeof row.cta_text === 'string' && row.cta_text
                 ? row.cta_text
-                : db.settings.defaultBlogCtaButton,
+                : existingBlog?.ctaButtonText || db.settings.defaultBlogCtaButton,
           inlineFormEnabled:
-            typeof row.inline_form_enabled === 'boolean' ? row.inline_form_enabled : true,
+            typeof row.inline_form_enabled === 'boolean'
+              ? row.inline_form_enabled
+              : existingBlog?.inlineFormEnabled ?? true,
           publishedAt: typeof row.published_at === 'string' ? row.published_at : null,
           scheduledAt: typeof row.scheduled_at === 'string' ? row.scheduled_at : null,
           createdAt:
             typeof row.created_at === 'string' && row.created_at
               ? row.created_at
-              : new Date().toISOString(),
+              : existingBlog?.createdAt || new Date().toISOString(),
           updatedAt:
             typeof row.updated_at === 'string' && row.updated_at
               ? row.updated_at
@@ -956,14 +1187,52 @@ async function startServer() {
   });
 
   app.use('/uploads/media', express.static(UPLOAD_ROOT, { maxAge: '7d' }));
-  app.get('/uploads/media/:filename', (req, res, next) => {
+  app.get('/uploads/media/:filename', async (req, res, next) => {
     const requestedName = String(req.params.filename || '').trim();
     if (!/^[a-z0-9._-]+$/i.test(requestedName)) {
       next();
       return;
     }
     const db = readDb();
-    const asset = db.media.find((m) => m.filename === requestedName);
+    let asset = db.media.find((m) => m.filename === requestedName);
+
+    // On-demand recovery from Supabase blog_media if disk/local memory wiped
+    if (!asset?.dataUrl && SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const supa = getServerSupabaseClient();
+        const { data, error } = await supa
+          .from('blog_media')
+          .select('*')
+          .eq('website_id', 'manipal')
+          .eq('filename', requestedName)
+          .limit(1);
+        if (!error && data && data[0]) {
+          const m = data[0] as Record<string, unknown>;
+          if (typeof m.data_url === 'string' && m.data_url) {
+            restoreMediaFileToDiskIfSafe(requestedName, m.data_url);
+            asset = {
+              id: typeof m.id === 'string' ? m.id : `media-${crypto.randomUUID().slice(0, 8)}`,
+              filename: requestedName,
+              url: `/uploads/media/${requestedName}`,
+              dataUrl: m.data_url,
+              alt: typeof m.alt === 'string' ? m.alt : '',
+              title: typeof m.title === 'string' ? m.title : requestedName,
+              mimeType: typeof m.mime_type === 'string' ? m.mime_type : 'image/jpeg',
+              sizeBytes: typeof m.size_bytes === 'number' ? m.size_bytes : 0,
+              createdAt:
+                typeof m.created_at === 'string' ? m.created_at : new Date().toISOString(),
+            };
+            if (!db.media.some((item) => item.filename === requestedName)) {
+              db.media.unshift(asset);
+              writeDb(db);
+            }
+          }
+        }
+      } catch {
+        // Fall through
+      }
+    }
+
     if (!asset?.dataUrl) {
       next();
       return;
@@ -1528,7 +1797,7 @@ async function startServer() {
     res.json({ blog });
   });
 
-  app.post('/api/admin/blogs', (req: AuthedRequest, res) => {
+  app.post('/api/admin/blogs', async (req: AuthedRequest, res) => {
     const parsed = blogUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatBlogZodError(parsed.error) });
@@ -1612,12 +1881,12 @@ async function startServer() {
 
     db.blogs.unshift(newPost);
     writeDb(db);
-    void syncBlogToSupabaseIfPermitted(newPost);
+    const cloudSync = await syncBlogToSupabaseIfPermitted(newPost);
 
-    res.status(201).json({ blog: newPost });
+    res.status(201).json({ blog: newPost, cloudSync });
   });
 
-  app.put('/api/admin/blogs/:id', (req: AuthedRequest, res) => {
+  app.put('/api/admin/blogs/:id', async (req: AuthedRequest, res) => {
     const parsed = blogUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatBlogZodError(parsed.error) });
@@ -1706,15 +1975,15 @@ async function startServer() {
 
     db.blogs[idx] = updated;
     writeDb(db);
-    void syncBlogToSupabaseIfPermitted(updated);
+    const cloudSync = await syncBlogToSupabaseIfPermitted(updated);
 
-    res.json({ blog: updated });
+    res.json({ blog: updated, cloudSync });
   });
 
   app.patch(
     '/api/admin/blogs/:id/status',
     requireRoles('super_admin', 'editor'),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         status: z.enum(['draft', 'pending_review', 'published', 'scheduled']),
         scheduledAt: z.string().nullable().optional(),
@@ -1754,12 +2023,12 @@ async function startServer() {
       }
 
       writeDb(db);
-      void syncBlogToSupabaseIfPermitted(post);
-      res.json({ blog: post });
+      const cloudSync = await syncBlogToSupabaseIfPermitted(post);
+      res.json({ blog: post, cloudSync });
     }
   );
 
-  app.post('/api/admin/blogs/:id/duplicate', (req, res) => {
+  app.post('/api/admin/blogs/:id/duplicate', async (req, res) => {
     const db = readDb();
     const src = db.blogs.find((b) => b.id === req.params.id);
     if (!src) {
@@ -1788,11 +2057,11 @@ async function startServer() {
     };
     db.blogs.unshift(dup);
     writeDb(db);
-    void syncBlogToSupabaseIfPermitted(dup);
-    res.status(201).json({ blog: dup });
+    const cloudSync = await syncBlogToSupabaseIfPermitted(dup);
+    res.status(201).json({ blog: dup, cloudSync });
   });
 
-  app.delete('/api/admin/blogs/:id', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.delete('/api/admin/blogs/:id', requireRoles('super_admin', 'editor'), async (req, res) => {
     const db = readDb();
     const before = db.blogs.length;
     db.blogs = db.blogs.filter((b) => b.id !== req.params.id);
@@ -1801,8 +2070,8 @@ async function startServer() {
       return;
     }
     writeDb(db);
-    void deleteBlogFromSupabaseIfPermitted(req.params.id);
-    res.json({ ok: true });
+    const cloudSync = await deleteBlogFromSupabaseIfPermitted(req.params.id);
+    res.json({ ok: true, cloudSync });
   });
 
   // Categories CRUD
@@ -2000,7 +2269,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/media', (req, res) => {
+  app.post('/api/admin/media', async (req, res) => {
     const schema = z.object({
       filename: z.string().trim().min(1).max(160),
       dataUrl: z.string().min(30),
@@ -2043,11 +2312,11 @@ async function startServer() {
 
     fs.writeFileSync(destPath, buffer);
     const db = readDb();
-    const asset = {
+    const asset: MediaAsset = {
       id: `media-${crypto.randomUUID().slice(0, 8)}`,
       filename: finalName,
       url: `/uploads/media/${finalName}`,
-      dataUrl: buffer.byteLength <= 1_500_000 ? parsed.data.dataUrl : undefined,
+      dataUrl: buffer.byteLength <= 4_500_000 ? parsed.data.dataUrl : undefined,
       alt: sanitizePlainText(parsed.data.alt || baseName.replace(/-/g, ' '), 300),
       title: sanitizePlainText(parsed.data.title || baseName.replace(/-/g, ' '), 200),
       mimeType,
@@ -2056,11 +2325,12 @@ async function startServer() {
     };
     db.media.unshift(asset);
     writeDb(db);
+    const cloudSync = await syncMediaToSupabaseIfPermitted(asset);
     const { dataUrl: _omit, ...publicAsset } = asset;
-    res.status(201).json({ asset: publicAsset });
+    res.status(201).json({ asset: publicAsset, cloudSync });
   });
 
-  app.delete('/api/admin/media/:id', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.delete('/api/admin/media/:id', requireRoles('super_admin', 'editor'), async (req, res) => {
     const db = readDb();
     const target = db.media.find((m) => m.id === req.params.id);
     if (!target) {
@@ -2076,6 +2346,7 @@ async function startServer() {
     }
     db.media = db.media.filter((m) => m.id !== req.params.id);
     writeDb(db);
+    await deleteMediaFromSupabaseIfPermitted(req.params.id);
     res.json({ ok: true });
   });
 
@@ -2138,6 +2409,8 @@ async function startServer() {
     const hasServiceRole = Boolean(SUPABASE_SERVICE_ROLE_KEY);
     let leadsReadable = false;
     let extendedColumnsPresent = false;
+    let blogsExtendedColumnsPresent = false;
+    let mediaTablePresent = false;
     let diagnosticMessage = '';
 
     try {
@@ -2150,6 +2423,18 @@ async function startServer() {
         .select('id,university_slug,source_type,source_blog_slug,status')
         .limit(1);
       extendedColumnsPresent = !extErr;
+
+      const { error: blogExtErr } = await supa
+        .from('blog_posts')
+        .select('id,featured_image,tags,faqs,cta_heading,inline_form_enabled')
+        .limit(1);
+      blogsExtendedColumnsPresent = !blogExtErr;
+
+      const { error: mediaErr } = await supa
+        .from('blog_media')
+        .select('id')
+        .limit(1);
+      mediaTablePresent = !mediaErr;
     } catch (err) {
       diagnosticMessage = err instanceof Error ? err.message : 'Connection failed';
     }
@@ -2159,6 +2444,8 @@ async function startServer() {
       hasServiceRole,
       leadsReadable,
       extendedColumnsPresent,
+      blogsExtendedColumnsPresent,
+      mediaTablePresent,
       blogsCloudPersisted: hasServiceRole,
       diagnosticMessage,
     });

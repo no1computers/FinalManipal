@@ -24,8 +24,8 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<BlogPost | null>(null);
-  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [cloudPersisted, setCloudPersisted] = useState<boolean>(true);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [cloudIssue, setCloudIssue] = useState<string>('');
 
   const loadData = () => {
     setLoading(true);
@@ -41,7 +41,16 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
       .then(([bRes, cRes, sRes]) => {
         setBlogs(bRes.blogs);
         setCategories(cRes.categories);
-        if (sRes) setCloudPersisted(Boolean(sRes.hasServiceRole));
+        if (sRes) {
+          const issues: string[] = [];
+          if (!sRes.hasServiceRole) {
+            issues.push('SUPABASE_SERVICE_ROLE_KEY is missing in server environment');
+          }
+          if (sRes.blogsExtendedColumnsPresent === false || sRes.mediaTablePresent === false) {
+            issues.push('Supabase blog/media SQL migration is pending');
+          }
+          setCloudIssue(issues.join(' & '));
+        }
       })
       .catch((err) => {
         setNotice({
@@ -56,11 +65,27 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
     loadData();
   }, [statusFilter, categoryFilter, search]);
 
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDeleteTarget(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [deleteTarget]);
+
   const handleTogglePublish = async (post: BlogPost) => {
     const nextStatus = post.status === 'published' ? 'draft' : 'published';
     try {
-      await adminCmsApi.updateBlogStatus(post.id, nextStatus);
-      setNotice({ type: 'ok', text: `"${post.title}" moved to ${nextStatus}.` });
+      const res = await adminCmsApi.updateBlogStatus(post.id, nextStatus);
+      setNotice(
+        res.cloudSync && !res.cloudSync.synced
+          ? {
+              type: 'warn',
+              text: `"${post.title}" moved to ${nextStatus} locally only (not synced to Supabase: ${res.cloudSync.reason || 'missing service role key'}).`,
+            }
+          : { type: 'ok', text: `"${post.title}" moved to ${nextStatus}.` }
+      );
       loadData();
     } catch (err) {
       setNotice({
@@ -119,11 +144,18 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
         </button>
       </div>
 
-      {!cloudPersisted && (
-        <div className="px-4 py-3 rounded-xl text-xs font-medium bg-amber-50 border border-amber-200 text-amber-900">
-          Cloud Backup Notice: <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code> is not
-          configured in server environment variables. Add it in Render &rarr; Environment so new
-          blogs automatically persist in Supabase across server restarts and redeploys.
+      {cloudIssue && (
+        <div className="px-4 py-3 rounded-xl text-xs font-medium bg-amber-50 border border-amber-200 text-amber-900 flex items-center justify-between gap-4">
+          <span>
+            Cloud Backup Notice: {cloudIssue}. Set <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code> in Render &rarr; Environment and run the migration SQL so blog edits and images persist across server restarts.
+          </span>
+          <button
+            type="button"
+            onClick={() => onNavigate('/admin/settings')}
+            className="underline font-semibold shrink-0"
+          >
+            View Settings
+          </button>
         </div>
       )}
 
@@ -132,11 +164,13 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
           className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
             notice.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-700'
+              : notice.type === 'warn'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-red-50 border-red-200 text-red-700'
           }`}
         >
           <span>{notice.text}</span>
-          <button type="button" onClick={() => setNotice(null)} className="underline">
+          <button type="button" onClick={() => setNotice(null)} className="underline ml-4 shrink-0">
             Dismiss
           </button>
         </div>
@@ -299,7 +333,12 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
 
       {/* Delete Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
             <h3 className="font-serif font-semibold text-xl text-neutral-950">
               Delete Blog Post?

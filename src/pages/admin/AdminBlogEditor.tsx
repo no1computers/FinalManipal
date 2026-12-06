@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
@@ -99,7 +100,12 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
   const [savedId, setSavedId] = useState<string | undefined>(blogId);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(Boolean(blogId));
-  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<{
+    hasServiceRole: boolean;
+    blogsExtendedColumnsPresent?: boolean;
+    mediaTablePresent?: boolean;
+  } | null>(null);
 
   const [mediaModalCallback, setMediaModalCallback] = useState<
     ((url: string, alt?: string) => void) | null
@@ -110,16 +116,27 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
   const featuredFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!mediaModalCallback) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMediaModalCallback(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mediaModalCallback]);
+
+  useEffect(() => {
     Promise.all([
       adminCmsApi.getCategories(),
       adminCmsApi.getAuthors(),
       adminCmsApi.getMedia(),
       adminCmsApi.getSettings(),
+      adminCmsApi.getSupabaseStatus().catch(() => null),
     ])
-      .then(([cRes, aRes, mRes, sRes]) => {
+      .then(([cRes, aRes, mRes, sRes, supaRes]) => {
         setCategories(cRes.categories);
         setAuthors(aRes.authors);
         setMediaAssets(mRes.media);
+        if (supaRes) setCloudStatus(supaRes);
         if (!blogId) {
           if (cRes.categories[0]) setCategoryId((prev) => prev || cRes.categories[0].id);
           if (aRes.authors[0]) setAuthorId((prev) => prev || aRes.authors[0].id);
@@ -232,7 +249,14 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
         setFeaturedImage(res.asset.url);
         if (!featuredImageAlt) setFeaturedImageAlt(res.asset.alt);
         setMediaAssets((prev) => [res.asset, ...prev]);
-        setNotice({ type: 'ok', text: 'Featured image uploaded to Media Library.' });
+        if (res.cloudSync && !res.cloudSync.synced) {
+          setNotice({
+            type: 'warn',
+            text: `Image uploaded locally (${res.asset.url}), but NOT backed up to Supabase (${res.cloudSync.reason || 'configure SUPABASE_SERVICE_ROLE_KEY & run migration SQL'}). Without Supabase backup, uploaded images reset on Render restarts.`,
+          });
+        } else {
+          setNotice({ type: 'ok', text: 'Featured image uploaded and synced to Supabase Media Library.' });
+        }
       } catch (err) {
         setNotice({
           type: 'err',
@@ -417,13 +441,27 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
       setSavedId(res.blog.id);
       setSlug(res.blog.slug);
       setStatus(res.blog.status);
-      setNotice({
-        type: 'ok',
-        text:
-          res.blog.status === 'published'
-            ? `Published live at /blogs/${res.blog.slug}/`
-            : `Saved (${res.blog.status.replace('_', ' ')}) successfully.`,
-      });
+      const baseText =
+        res.blog.status === 'published'
+          ? `Published live at /blogs/${res.blog.slug}/`
+          : `Saved (${res.blog.status.replace('_', ' ')}) successfully.`;
+
+      if (res.cloudSync && !res.cloudSync.synced) {
+        setNotice({
+          type: 'warn',
+          text: `${baseText} WARNING: Saved locally only — NOT synced to Supabase (${res.cloudSync.reason || 'missing SUPABASE_SERVICE_ROLE_KEY'}). Add SUPABASE_SERVICE_ROLE_KEY in Render Environment so edits survive container restarts.`,
+        });
+      } else if (res.cloudSync?.partialSchema) {
+        setNotice({
+          type: 'warn',
+          text: `${baseText} Core fields saved to Supabase, but extended image/SEO columns are missing in Supabase. Run the migration SQL under Settings so images & FAQs also persist across restarts.`,
+        });
+      } else {
+        setNotice({
+          type: 'ok',
+          text: res.cloudSync?.synced ? `${baseText} Synced to Supabase cloud.` : baseText,
+        });
+      }
     } catch (err) {
       setNotice({
         type: 'err',
@@ -506,16 +544,43 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
       </div>
 
       <div className="max-w-[1380px] mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {cloudStatus &&
+          (!cloudStatus.hasServiceRole ||
+            !cloudStatus.blogsExtendedColumnsPresent ||
+            !cloudStatus.mediaTablePresent) && (
+            <div className="px-4 py-3 rounded-xl border bg-amber-50 border-amber-200 text-amber-900 text-xs sm:text-sm flex items-start justify-between gap-4">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <strong>Cloud Persistence Action Needed:</strong>{' '}
+                  {!cloudStatus.hasServiceRole &&
+                    'SUPABASE_SERVICE_ROLE_KEY is not configured in Render Environment (edits currently save locally only and will reset after container restarts). '}
+                  {(!cloudStatus.blogsExtendedColumnsPresent || !cloudStatus.mediaTablePresent) &&
+                    'Run the latest migration SQL in Supabase SQL Editor so blog images, FAQs, and uploaded media persist across restarts.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('/admin/settings')}
+                className="text-xs font-semibold underline shrink-0"
+              >
+                Open Settings &amp; SQL
+              </button>
+            </div>
+          )}
+
         {notice && (
           <div
-            className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium flex items-center justify-between ${
+            className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium flex items-center justify-between gap-4 ${
               notice.type === 'ok'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-red-50 border-red-200 text-red-700'
+                : notice.type === 'warn'
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-red-50 border-red-200 text-red-700'
             }`}
           >
             <span>{notice.text}</span>
-            <button type="button" onClick={() => setNotice(null)} className="underline ml-4">
+            <button type="button" onClick={() => setNotice(null)} className="underline ml-4 shrink-0">
               Dismiss
             </button>
           </div>

@@ -230,6 +230,18 @@ function createInitialSeed(): CmsDatabase {
 
   const media: MediaAsset[] = [
     {
+      id: 'media-ugc-approval-guide',
+      filename: 'Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
+      url: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
+      alt: 'Is Online Manipal University UGC Approved and Valid (2027 Guide) - UGC-DEB Entitlement',
+      title: 'Is Online Manipal University UGC Approved & Valid? (2027 Guide)',
+      mimeType: 'image/png',
+      sizeBytes: 340000,
+      width: 1200,
+      height: 675,
+      createdAt: created,
+    },
+    {
       id: 'media-blog-prompt',
       filename: 'blog_prompt_engineering.jpg',
       url: '/src/assets/images/blog_prompt_engineering_1795718036827.jpg',
@@ -355,9 +367,9 @@ function createInitialSeed(): CmsDatabase {
       authorName: 'Online Manipal Editorial Desk',
       authorRole: 'Admissions & Accreditation Research Team',
       authorBio: authors[2].bio,
-      featuredImage: '/src/assets/images/campus_manipal_modern_1795718035391.jpg',
-      featuredImageAlt: 'Online Manipal UGC-DEB entitled and NAAC accredited university degree guide',
-      featuredImageTitle: 'Is a Degree from Online Manipal Valid?',
+      featuredImage: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
+      featuredImageAlt: 'Is Online Manipal University UGC Approved and Valid (2027 Guide) - UGC-DEB Entitlement',
+      featuredImageTitle: 'Is Online Manipal University UGC Approved & Valid? (2027 Guide)',
       metaTitle: 'Online Manipal University: UGC-DEB, NAAC & AICTE Facts',
       metaDescription:
         'See how UGC-DEB entitlement, NAAC grades, and AICTE rules work, and how to verify your program before you enroll.',
@@ -367,7 +379,7 @@ function createInitialSeed(): CmsDatabase {
       ogTitle: 'Is a Degree from Online Manipal Valid? UGC, NAAC and AICTE Facts',
       ogDescription:
         'See how UGC-DEB entitlement, NAAC grades, and AICTE rules work, and how to verify your Online Manipal program before you enroll.',
-      ogImage: '/src/assets/images/campus_manipal_modern_1795718035391.jpg',
+      ogImage: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
       faqs: [
         {
           id: 'faq-valid-1',
@@ -400,10 +412,10 @@ function createInitialSeed(): CmsDatabase {
         'Speak with an official admissions counsellor to verify program eligibility, fee plans, and scholarships up to 30%.',
       ctaButtonText: 'Apply Now',
       inlineFormEnabled: true,
-      publishedAt: '2026-12-06T09:00:00.000Z',
+      publishedAt: '2026-12-06T00:00:00.000Z',
       scheduledAt: null,
-      createdAt: '2026-12-06T08:30:00.000Z',
-      updatedAt: '2026-12-06T09:00:00.000Z',
+      createdAt: '2026-12-05T18:00:00.000Z',
+      updatedAt: '2026-12-05T18:00:00.000Z',
     },
     {
       id: 'blog-prompt-mba',
