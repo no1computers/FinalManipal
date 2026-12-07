@@ -42,6 +42,7 @@ export const LOCKED_OWNER_EMAIL = (
 );
 const DEFAULT_OWNER_ID = 'adm-owner-vidyasagar';
 const DEFAULT_OWNER_NAME = 'Vidyasagar Chaurasiya';
+export const OWNER_CREDENTIALS_EPOCH = '2026-12-07T16:15:00.000Z';
 const DEFAULT_OWNER_PASSWORD_SALT = '4db69f62afe8294dd594018500f38031';
 const DEFAULT_OWNER_PASSWORD_HASH =
   '9ddbb06a1eab932ee7cf80199d5c1208610e95bda5f239f98dc3ddff975a3c834589da445540537151a3c4f99de62dc54221d51cb697f91705bd6b0d0dd22660';
@@ -52,8 +53,16 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+export function getEnvAdminPassword(): string {
+  const raw = (process.env.ADMIN_PASSWORD || '').trim();
+  if (!raw || raw === '""' || raw === "''" || raw === 'MY_ADMIN_PASSWORD') {
+    return '';
+  }
+  return raw;
+}
+
 export function buildLockedOwnerAdmin(): AdminUserRecord {
-  const envPass = process.env.ADMIN_PASSWORD?.trim();
+  const envPass = getEnvAdminPassword();
   const creds = envPass
     ? hashPassword(envPass)
     : { salt: DEFAULT_OWNER_PASSWORD_SALT, hash: DEFAULT_OWNER_PASSWORD_HASH };
@@ -65,7 +74,7 @@ export function buildLockedOwnerAdmin(): AdminUserRecord {
     passwordHash: creds.hash,
     passwordSalt: creds.salt,
     recoveryHash: DEFAULT_OWNER_RECOVERY_HASH,
-    createdAt: '2026-11-24T09:00:00.000Z',
+    createdAt: OWNER_CREDENTIALS_EPOCH,
   };
 }
 
@@ -74,6 +83,7 @@ export function ensureLockedOwnerAdmin(db: CmsDatabase): boolean {
     (a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL
   );
   let changed = false;
+  const epochMs = Date.parse(OWNER_CREDENTIALS_EPOCH);
 
   if (!existingOwner) {
     db.admins = [buildLockedOwnerAdmin()];
@@ -92,7 +102,16 @@ export function ensureLockedOwnerAdmin(db: CmsDatabase): boolean {
       existingOwner.role = 'super_admin';
       changed = true;
     }
-    const envPass = process.env.ADMIN_PASSWORD?.trim();
+    const existingMs = Date.parse(existingOwner.createdAt || '');
+    if (Number.isNaN(existingMs) || existingMs < epochMs) {
+      const fresh = buildLockedOwnerAdmin();
+      existingOwner.passwordHash = fresh.passwordHash;
+      existingOwner.passwordSalt = fresh.passwordSalt;
+      existingOwner.recoveryHash = fresh.recoveryHash;
+      existingOwner.createdAt = fresh.createdAt;
+      changed = true;
+    }
+    const envPass = getEnvAdminPassword();
     if (
       envPass &&
       !verifyPassword(envPass, existingOwner.passwordSalt, existingOwner.passwordHash)

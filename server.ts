@@ -9,7 +9,9 @@ import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
   LOCKED_OWNER_EMAIL,
+  OWNER_CREDENTIALS_EPOCH,
   ensureLockedOwnerAdmin,
+  getEnvAdminPassword,
   hashPassword,
   promoteDueScheduledBlogs,
   readDb,
@@ -234,22 +236,43 @@ async function syncSingleAdminToSupabase(admin: AdminUserRecord): Promise<void> 
   try {
     const supa = getServerSupabaseClient();
     await supa.from('websites').upsert([{ website_id: 'manipal' }], { onConflict: 'website_id' });
-    const fullRow = {
-      id: admin.id,
-      website_id: 'manipal',
+    const emailLower = admin.email.trim().toLowerCase();
+    const updatePayload = {
       name: admin.name,
-      email: admin.email.toLowerCase(),
       role: 'super_admin',
       password_hash: admin.passwordHash,
       password_salt: admin.passwordSalt,
       recovery_hash: admin.recoveryHash,
       created_at: admin.createdAt,
     };
+
+    const { data: existingRows } = await supa
+      .from('blog_admins')
+      .select('id, email')
+      .eq('website_id', 'manipal')
+      .eq('email', emailLower)
+      .limit(1);
+
+    if (existingRows && existingRows.length > 0) {
+      const { error: updErr } = await supa
+        .from('blog_admins')
+        .update(updatePayload)
+        .eq('website_id', 'manipal')
+        .eq('email', emailLower);
+      if (!updErr) return;
+    }
+
+    const fullRow = {
+      id: admin.id,
+      website_id: 'manipal',
+      email: emailLower,
+      ...updatePayload,
+    };
     const { error } = await supa.from('blog_admins').upsert([fullRow], { onConflict: 'id' });
     if (error) {
       await supa
         .from('blog_admins')
-        .upsert([{ website_id: 'manipal', email: admin.email.toLowerCase(), role: 'super_admin' }]);
+        .upsert([{ website_id: 'manipal', email: emailLower, role: 'super_admin' }]);
     }
   } catch {
     // Non-blocking cloud admin sync
@@ -259,6 +282,9 @@ async function syncSingleAdminToSupabase(admin: AdminUserRecord): Promise<void> 
 async function hydrateSingleAdminFromSupabase(db: ReturnType<typeof readDb>): Promise<void> {
   ensureLockedOwnerAdmin(db);
   if (!SUPABASE_SERVICE_ROLE_KEY) return;
+  const existing = db.admins.find((a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL);
+  if (!existing) return;
+
   try {
     const supa = getServerSupabaseClient();
     const { data, error } = await supa
@@ -267,8 +293,22 @@ async function hydrateSingleAdminFromSupabase(db: ReturnType<typeof readDb>): Pr
       .eq('website_id', 'manipal')
       .eq('email', LOCKED_OWNER_EMAIL)
       .limit(1);
-    if (error || !data || data.length === 0) return;
+    if (error) return;
+    if (!data || data.length === 0) {
+      await syncSingleAdminToSupabase(existing);
+      return;
+    }
     const row = data[0] as Record<string, unknown>;
+    const epochMs = Date.parse(OWNER_CREDENTIALS_EPOCH);
+    const rowCreatedMs =
+      typeof row.created_at === 'string' ? Date.parse(row.created_at) : Number.NaN;
+
+    if (Number.isNaN(rowCreatedMs) || rowCreatedMs < epochMs) {
+      // Upgrade stale pre-lock Supabase row to current locked owner credentials once
+      await syncSingleAdminToSupabase(existing);
+      return;
+    }
+
     if (
       typeof row.email === 'string' &&
       row.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL &&
@@ -278,11 +318,12 @@ async function hydrateSingleAdminFromSupabase(db: ReturnType<typeof readDb>): Pr
       row.password_hash &&
       row.password_salt
     ) {
-      const existing = db.admins.find((a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL);
-      if (existing && !process.env.ADMIN_PASSWORD?.trim()) {
+      if (!getEnvAdminPassword()) {
         existing.passwordHash = row.password_hash;
         existing.passwordSalt = row.password_salt;
         existing.recoveryHash = row.recovery_hash;
+        existing.createdAt =
+          typeof row.created_at === 'string' ? row.created_at : existing.createdAt;
         writeDb(db);
       }
     }
@@ -1270,6 +1311,7 @@ function formatBlogZodError(err: z.ZodError): string {
 
 async function startServer() {
   await hydrateCmsFromSupabase();
+  await hydrateSingleAdminFromSupabase(readDb());
 
   const app = express();
   app.set('trust proxy', 1);
@@ -1654,6 +1696,7 @@ async function startServer() {
     const { hash, salt } = hashPassword(parsed.data.newPassword);
     user.passwordHash = hash;
     user.passwordSalt = salt;
+    user.createdAt = new Date().toISOString();
     writeDb(db);
     await syncSingleAdminToSupabase(user);
     res.json({ ok: true });
