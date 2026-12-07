@@ -138,7 +138,7 @@ export function ensureLockedOwnerAdmin(db: CmsDatabase): boolean {
   return changed;
 }
 
-function createInitialSeed(): CmsDatabase {
+export function createInitialSeed(): CmsDatabase {
   const created = '2026-11-24T09:00:00.000Z';
 
   const categories: BlogCategory[] = [

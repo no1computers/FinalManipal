@@ -99,9 +99,11 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
   const [newAuthorRole, setNewAuthorRole] = useState('Academic Advisor');
 
   const [savedId, setSavedId] = useState<string | undefined>(blogId);
-  const savedIdRef = useRef<string | undefined>(blogId);
+  const loadedBlogIdRef = useRef<string | undefined>(undefined);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(Boolean(blogId));
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [notice, setNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 
   const [mediaModalCallback, setMediaModalCallback] = useState<
@@ -161,12 +163,13 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
   }, [blogId]);
 
   useEffect(() => {
-    if (blogId && blogId === savedIdRef.current) {
+    if (blogId && blogId === loadedBlogIdRef.current) {
       return;
     }
-    savedIdRef.current = blogId;
     setSavedId(blogId);
+    setLoadError(null);
     if (!blogId) {
+      loadedBlogIdRef.current = undefined;
       setTitle('');
       setSlug('');
       setSlugLocked(false);
@@ -196,11 +199,14 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
       setLoading(false);
       return;
     }
+    let active = true;
     setLoading(true);
     adminCmsApi
       .getBlog(blogId)
       .then((res) => {
+        if (!active) return;
         const b = res.blog;
+        loadedBlogIdRef.current = b.id;
         setTitle(b.title);
         setSlug(b.slug);
         setSlugLocked(true);
@@ -235,13 +241,22 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
         setInlineFormEnabled(b.inlineFormEnabled);
       })
       .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Unable to load article.';
+        setLoadError(msg);
         setNotice({
           type: 'err',
-          text: err instanceof Error ? err.message : 'Unable to load article.',
+          text: msg,
         });
       })
-      .finally(() => setLoading(false));
-  }, [blogId]);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [blogId, reloadNonce]);
 
   // Restore extra category checkboxes from tags if any tag matches an existing category
   useEffect(() => {
@@ -474,7 +489,7 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
       const res = savedId
         ? await adminCmsApi.updateBlog(savedId, payload)
         : await adminCmsApi.createBlog(payload);
-      savedIdRef.current = res.blog.id;
+      loadedBlogIdRef.current = res.blog.id;
       setSavedId(res.blog.id);
       setSlug(res.blog.slug);
       setStatus(res.blog.status);
@@ -500,6 +515,31 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
 
   if (loading) {
     return <div className="p-10 text-sm text-slate-500">Loading editor...</div>;
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-8 max-w-xl mx-auto mt-8 bg-white border border-slate-200 rounded-2xl text-center space-y-4">
+        <h2 className="font-serif font-semibold text-xl text-slate-950">Could not open article</h2>
+        <p className="text-sm text-slate-600">{loadError}</p>
+        <div className="flex items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="px-4 py-2 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/admin/blogs')}
+            className="px-4 py-2 rounded-full border border-slate-300 text-slate-800 text-xs font-semibold hover:bg-slate-50"
+          >
+            Back to All Blogs
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const metaTitleLen = metaTitle.length;
