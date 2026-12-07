@@ -32,6 +32,7 @@ export type AdminSection =
 interface AdminLayoutProps {
   user: AdminUserPublic;
   activeSection: AdminSection;
+  isEditingBlog?: boolean;
   onNavigate: (path: string) => void;
   onLogout: () => void;
   children: React.ReactNode;
@@ -67,6 +68,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
 export function AdminLayout({
   user,
   activeSection,
+  isEditingBlog = false,
   onNavigate,
   onLogout,
   children,
@@ -80,10 +82,12 @@ export function AdminLayout({
   });
 
   const isEditor = activeSection === 'editor';
+  const headerTitle =
+    isEditor && isEditingBlog ? 'Edit Blog' : SECTION_TITLES[activeSection];
 
   const SidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
-      <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between gap-2">
+      <div className="h-16 px-4 border-b border-slate-200 flex items-center justify-between gap-2">
         <ManipalLogo compact />
         <button
           type="button"
@@ -156,7 +160,7 @@ export function AdminLayout({
   return (
     <div className="min-h-screen bg-[#F4F6F9] flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-60 shrink-0 sticky top-0 h-screen">
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
         {SidebarContent}
       </aside>
 
@@ -185,7 +189,7 @@ export function AdminLayout({
               <Menu className="w-5 h-5" />
             </button>
             <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">
-              {SECTION_TITLES[activeSection]}
+              {headerTitle}
             </h1>
           </div>
 

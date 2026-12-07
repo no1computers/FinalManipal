@@ -10,21 +10,12 @@ export function AdminMediaLibrary() {
   const [title, setTitle] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<MediaAsset | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
-  const [mediaCloudIssue, setMediaCloudIssue] = useState<string>('');
 
   const load = () => {
-    Promise.all([
-      adminCmsApi.getMedia(),
-      adminCmsApi.getSupabaseStatus().catch(() => null),
-    ])
-      .then(([r, sRes]) => {
+    adminCmsApi
+      .getMedia()
+      .then((r) => {
         setMedia(r.media);
-        if (sRes) {
-          const issues: string[] = [];
-          if (!sRes.hasServiceRole) issues.push('SUPABASE_SERVICE_ROLE_KEY is not set');
-          if (sRes.mediaTablePresent === false) issues.push('public.blog_media table SQL is not applied yet');
-          setMediaCloudIssue(issues.join(' and '));
-        }
       })
       .catch((err) =>
         setNotice({
@@ -89,14 +80,7 @@ export function AdminMediaLibrary() {
             alt: alt || file.name.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
             title: title || file.name.replace(/\.[^.]+$/, ''),
           });
-          if (res.cloudSync && !res.cloudSync.synced) {
-            setNotice({
-              type: 'warn',
-              text: `Uploaded ${file.name} locally, NOT backed up to Supabase (${res.cloudSync.reason || 'check SUPABASE_SERVICE_ROLE_KEY & migration SQL'}).`,
-            });
-          } else {
-            setNotice({ type: 'ok', text: `Uploaded ${file.name} and synced to Supabase cloud.` });
-          }
+          setNotice({ type: 'ok', text: `Uploaded ${file.name} to Media Library.` });
           setAlt('');
           setTitle('');
           load();
@@ -137,12 +121,6 @@ export function AdminMediaLibrary() {
           Upload and manage featured images (1200×628 recommended) and inline editorial visuals.
         </p>
       </div>
-
-      {mediaCloudIssue && (
-        <div className="px-4 py-3 rounded-xl text-xs font-medium bg-amber-50 border border-amber-200 text-amber-900">
-          Cloud Media Backup Warning: {mediaCloudIssue}. Without cloud media backup, uploaded images can disappear when Render restarts the server. Check Settings &amp; SQL Migration.
-        </div>
-      )}
 
       {notice && (
         <div

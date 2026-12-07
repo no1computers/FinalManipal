@@ -34,7 +34,7 @@ function filterSafeCssDeclarations(rawStyle: string): string {
 
 export function sanitizeServerHtml(html: string): string {
   if (!html) return '';
-  let clean = String(html);
+  let clean = String(html).replace(/<!--OM_CMS_META:[A-Za-z0-9+/=]+-->/g, '');
 
   for (const pattern of BLOCKED_TAG_BLOCKS) {
     clean = clean.replace(pattern, '');

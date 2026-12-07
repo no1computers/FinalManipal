@@ -177,6 +177,8 @@ export default function App() {
   const [currentPath, setCurrentPath] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.pathname : '/'
   );
+  const [editorResetKey, setEditorResetKey] = useState(0);
+  const justCreatedBlogIdRef = useRef<string | null>(null);
 
   const [activeCategory, setActiveCategory] = useState<'All Programs' | DegreeCategory>('All Programs');
   const [activeUniversity, setActiveUniversity] = useState<UniversityId | 'ALL'>('ALL');
@@ -203,6 +205,7 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      justCreatedBlogIdRef.current = null;
       setCurrentPath(window.location.pathname);
     };
     window.addEventListener('popstate', onPopState);
@@ -212,6 +215,15 @@ export default function App() {
   const navigate = useCallback((target: string) => {
     const [rawPath, hashPart] = target.split('#');
     const cleanPath = rawPath || '/';
+    if (cleanPath === '/admin/blog-editor') {
+      justCreatedBlogIdRef.current = null;
+      setEditorResetKey((k) => k + 1);
+    } else if (
+      cleanPath.startsWith('/admin/blog-editor/') &&
+      cleanPath.replace('/admin/blog-editor/', '') !== justCreatedBlogIdRef.current
+    ) {
+      justCreatedBlogIdRef.current = null;
+    }
     if (window.location.pathname !== cleanPath) {
       window.history.pushState({}, '', cleanPath + (hashPart ? `#${hashPart}` : ''));
       setCurrentPath(cleanPath);
@@ -498,6 +510,11 @@ export default function App() {
       navigate('/admin/login');
     };
 
+    const editorInstanceKey =
+      editBlogId && justCreatedBlogIdRef.current === editBlogId
+        ? `new-blog-${editorResetKey}`
+        : editBlogId || `new-blog-${editorResetKey}`;
+
     return (
       <ChunkErrorBoundary>
         <Suspense
@@ -510,13 +527,26 @@ export default function App() {
           <AdminLayout
             user={adminUser}
             activeSection={activeSection}
+            isEditingBlog={Boolean(editBlogId)}
             onNavigate={navigate}
             onLogout={handleLogout}
           >
             {activeSection === 'dashboard' && <AdminDashboard onNavigate={navigate} />}
             {activeSection === 'blogs' && <AdminBlogsList onNavigate={navigate} />}
             {activeSection === 'editor' && (
-              <AdminBlogEditor key={editBlogId || 'new-blog'} blogId={editBlogId} onNavigate={navigate} />
+              <AdminBlogEditor
+                key={editorInstanceKey}
+                blogId={editBlogId}
+                onNavigate={navigate}
+                onBlogCreated={(createdId) => {
+                  justCreatedBlogIdRef.current = createdId;
+                  const nextPath = `/admin/blog-editor/${createdId}`;
+                  if (window.location.pathname !== nextPath) {
+                    window.history.replaceState({}, '', nextPath);
+                    setCurrentPath(nextPath);
+                  }
+                }}
+              />
             )}
             {activeSection === 'categories' && <AdminCategories />}
             {activeSection === 'authors' && <AdminAuthors />}

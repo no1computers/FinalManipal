@@ -25,7 +25,6 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
   const [loading, setLoading] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<BlogPost | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
-  const [cloudIssue, setCloudIssue] = useState<string>('');
 
   const loadData = () => {
     setLoading(true);
@@ -36,21 +35,10 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
         search: search.trim() || undefined,
       }),
       adminCmsApi.getCategories(),
-      adminCmsApi.getSupabaseStatus().catch(() => null),
     ])
-      .then(([bRes, cRes, sRes]) => {
+      .then(([bRes, cRes]) => {
         setBlogs(bRes.blogs);
         setCategories(cRes.categories);
-        if (sRes) {
-          const issues: string[] = [];
-          if (!sRes.hasServiceRole) {
-            issues.push('SUPABASE_SERVICE_ROLE_KEY is missing in server environment');
-          }
-          if (sRes.blogsExtendedColumnsPresent === false || sRes.mediaTablePresent === false) {
-            issues.push('Supabase blog/media SQL migration is pending');
-          }
-          setCloudIssue(issues.join(' & '));
-        }
       })
       .catch((err) => {
         setNotice({
@@ -143,21 +131,6 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
           <span>New Blog</span>
         </button>
       </div>
-
-      {cloudIssue && (
-        <div className="px-4 py-3 rounded-xl text-xs font-medium bg-amber-50 border border-amber-200 text-amber-900 flex items-center justify-between gap-4">
-          <span>
-            Cloud Backup Notice: {cloudIssue}. Set <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code> in Render &rarr; Environment and run the migration SQL so blog edits and images persist across server restarts.
-          </span>
-          <button
-            type="button"
-            onClick={() => onNavigate('/admin/settings')}
-            className="underline font-semibold shrink-0"
-          >
-            View Settings
-          </button>
-        </div>
-      )}
 
       {notice && (
         <div

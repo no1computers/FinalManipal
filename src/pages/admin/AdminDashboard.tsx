@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
@@ -24,13 +23,6 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [recentBlogs, setRecentBlogs] = useState<BlogPost[]>([]);
   const [recentLeads, setRecentLeads] = useState<LeadRecord[]>([]);
-  const [supaStatus, setSupaStatus] = useState<{
-    hasServiceRole: boolean;
-    leadsReadable: boolean;
-    extendedColumnsPresent: boolean;
-    blogsExtendedColumnsPresent?: boolean;
-    mediaTablePresent?: boolean;
-  } | null>(null);
 
   useEffect(() => {
     adminCmsApi.getStats().then((r) => setStats(r.stats)).catch(() => {});
@@ -42,10 +34,6 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       .getLeads()
       .then((r) => setRecentLeads(r.leads.slice(0, 5)))
       .catch(() => setRecentLeads([]));
-    adminCmsApi
-      .getSupabaseStatus()
-      .then((r) => setSupaStatus(r))
-      .catch(() => {});
   }, []);
 
   const cards = [
@@ -113,38 +101,6 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
           <span>New Blog Article</span>
         </button>
       </div>
-
-      {/* Supabase Schema/RLS Status Banner if action needed */}
-      {supaStatus &&
-        (!supaStatus.extendedColumnsPresent ||
-          !supaStatus.hasServiceRole ||
-          supaStatus.blogsExtendedColumnsPresent === false ||
-          supaStatus.mediaTablePresent === false) && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-              <div className="text-xs sm:text-sm text-amber-900 space-y-1">
-                <div className="font-semibold">Supabase Cloud Persistence &amp; Schema Advisory</div>
-                <p>
-                  {(!supaStatus.extendedColumnsPresent ||
-                    supaStatus.blogsExtendedColumnsPresent === false ||
-                    supaStatus.mediaTablePresent === false)
-                    ? 'Some Supabase columns or the blog_media table are missing. Run `supabase/migrations/001_centralized_leads_and_cms.sql` in Supabase SQL Editor so leads, blog images, FAQs, and uploaded media persist reliably.'
-                    : 'All Supabase lead, blog, and media schemas are active.'}{' '}
-                  {!supaStatus.hasServiceRole &&
-                    'Set `SUPABASE_SERVICE_ROLE_KEY` in Render Environment Variables so new blogs and uploaded images never disappear after server restarts.'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/admin/settings')}
-              className="text-xs font-semibold text-amber-900 underline shrink-0"
-            >
-              View SQL
-            </button>
-          </div>
-        )}
 
       {/* Stat Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-4">

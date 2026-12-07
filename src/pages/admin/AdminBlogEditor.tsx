@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
@@ -46,9 +45,10 @@ import {
 interface AdminBlogEditorProps {
   blogId?: string;
   onNavigate: (path: string) => void;
+  onBlogCreated?: (blogId: string) => void;
 }
 
-export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
+export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated }: AdminBlogEditorProps) {
   const [categories, setCategories] = useState<BlogCategory[]>([]);
   const [authors, setAuthors] = useState<BlogAuthor[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
@@ -98,14 +98,10 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
   const [newAuthorRole, setNewAuthorRole] = useState('Academic Advisor');
 
   const [savedId, setSavedId] = useState<string | undefined>(blogId);
+  const savedIdRef = useRef<string | undefined>(blogId);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(Boolean(blogId));
   const [notice, setNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
-  const [cloudStatus, setCloudStatus] = useState<{
-    hasServiceRole: boolean;
-    blogsExtendedColumnsPresent?: boolean;
-    mediaTablePresent?: boolean;
-  } | null>(null);
 
   const [mediaModalCallback, setMediaModalCallback] = useState<
     ((url: string, alt?: string) => void) | null
@@ -114,6 +110,7 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
   const faqSectionRef = useRef<HTMLDivElement>(null);
   const scheduleInputRef = useRef<HTMLInputElement>(null);
   const featuredFileInputRef = useRef<HTMLInputElement>(null);
+  const modalFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!mediaModalCallback) return;
@@ -130,13 +127,11 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
       adminCmsApi.getAuthors(),
       adminCmsApi.getMedia(),
       adminCmsApi.getSettings(),
-      adminCmsApi.getSupabaseStatus().catch(() => null),
     ])
-      .then(([cRes, aRes, mRes, sRes, supaRes]) => {
+      .then(([cRes, aRes, mRes, sRes]) => {
         setCategories(cRes.categories);
         setAuthors(aRes.authors);
         setMediaAssets(mRes.media);
-        if (supaRes) setCloudStatus(supaRes);
         if (!blogId) {
           if (cRes.categories[0]) setCategoryId((prev) => prev || cRes.categories[0].id);
           if (aRes.authors[0]) setAuthorId((prev) => prev || aRes.authors[0].id);
@@ -165,6 +160,10 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
   }, [blogId]);
 
   useEffect(() => {
+    if (blogId && blogId === savedIdRef.current) {
+      return;
+    }
+    savedIdRef.current = blogId;
     setSavedId(blogId);
     if (!blogId) {
       setTitle('');
@@ -261,9 +260,12 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
     }
   };
 
-  const handleUploadFeaturedFile = (file: File) => {
+  const handleUploadImageAsset = (
+    file: File,
+    onSuccess: (asset: MediaAsset) => void
+  ) => {
     if (file.size > 5 * 1024 * 1024) {
-      setNotice({ type: 'err', text: 'Featured image must be smaller than 5 MB.' });
+      setNotice({ type: 'err', text: 'Image must be smaller than 5 MB.' });
       return;
     }
     const reader = new FileReader();
@@ -276,17 +278,8 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
           alt: featuredImageAlt || title || file.name,
           title: featuredImageTitle || title || file.name,
         });
-        setFeaturedImage(res.asset.url);
-        if (!featuredImageAlt) setFeaturedImageAlt(res.asset.alt);
         setMediaAssets((prev) => [res.asset, ...prev]);
-        if (res.cloudSync && !res.cloudSync.synced) {
-          setNotice({
-            type: 'warn',
-            text: `Image uploaded locally (${res.asset.url}), but NOT backed up to Supabase (${res.cloudSync.reason || 'configure SUPABASE_SERVICE_ROLE_KEY & run migration SQL'}). Without Supabase backup, uploaded images reset on Render restarts.`,
-          });
-        } else {
-          setNotice({ type: 'ok', text: 'Featured image uploaded and synced to Supabase Media Library.' });
-        }
+        onSuccess(res.asset);
       } catch (err) {
         setNotice({
           type: 'err',
@@ -295,6 +288,14 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleUploadFeaturedFile = (file: File) => {
+    handleUploadImageAsset(file, (asset) => {
+      setFeaturedImage(asset.url);
+      if (!featuredImageAlt) setFeaturedImageAlt(asset.alt);
+      setNotice({ type: 'ok', text: 'Featured image uploaded to Media Library.' });
+    });
   };
 
   const handleAddTag = (raw: string) => {
@@ -465,33 +466,23 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
     };
 
     try {
+      const wasNew = !savedId;
       const res = savedId
         ? await adminCmsApi.updateBlog(savedId, payload)
         : await adminCmsApi.createBlog(payload);
+      savedIdRef.current = res.blog.id;
       setSavedId(res.blog.id);
       setSlug(res.blog.slug);
       setStatus(res.blog.status);
+      if (wasNew) {
+        onBlogCreated?.(res.blog.id);
+      }
       const baseText =
         res.blog.status === 'published'
           ? `Published live at /blogs/${res.blog.slug}/`
           : `Saved (${res.blog.status.replace('_', ' ')}) successfully.`;
 
-      if (res.cloudSync && !res.cloudSync.synced) {
-        setNotice({
-          type: 'warn',
-          text: `${baseText} WARNING: Saved locally only — NOT synced to Supabase (${res.cloudSync.reason || 'missing SUPABASE_SERVICE_ROLE_KEY'}). Add SUPABASE_SERVICE_ROLE_KEY in Render Environment so edits survive container restarts.`,
-        });
-      } else if (res.cloudSync?.partialSchema) {
-        setNotice({
-          type: 'warn',
-          text: `${baseText} Core fields saved to Supabase, but extended image/SEO columns are missing in Supabase. Run the migration SQL under Settings so images & FAQs also persist across restarts.`,
-        });
-      } else {
-        setNotice({
-          type: 'ok',
-          text: res.cloudSync?.synced ? `${baseText} Synced to Supabase cloud.` : baseText,
-        });
-      }
+      setNotice({ type: 'ok', text: baseText });
     } catch (err) {
       setNotice({
         type: 'err',
@@ -574,31 +565,6 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
       </div>
 
       <div className="max-w-[1380px] mx-auto px-4 sm:px-6 py-6 space-y-5">
-        {cloudStatus &&
-          (!cloudStatus.hasServiceRole ||
-            !cloudStatus.blogsExtendedColumnsPresent ||
-            !cloudStatus.mediaTablePresent) && (
-            <div className="px-4 py-3 rounded-xl border bg-amber-50 border-amber-200 text-amber-900 text-xs sm:text-sm flex items-start justify-between gap-4">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <strong>Cloud Persistence Action Needed:</strong>{' '}
-                  {!cloudStatus.hasServiceRole &&
-                    'SUPABASE_SERVICE_ROLE_KEY is not configured in Render Environment (edits currently save locally only and will reset after container restarts). '}
-                  {(!cloudStatus.blogsExtendedColumnsPresent || !cloudStatus.mediaTablePresent) &&
-                    'Run the latest migration SQL in Supabase SQL Editor so blog images, FAQs, and uploaded media persist across restarts.'}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('/admin/settings')}
-                className="text-xs font-semibold underline shrink-0"
-              >
-                Open Settings &amp; SQL
-              </button>
-            </div>
-          )}
-
         {notice && (
           <div
             className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium flex items-center justify-between gap-4 ${
@@ -1026,7 +992,15 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                     <label className="text-sm font-semibold text-slate-800">
                       Meta Title <span className="text-[#DC2626]">*</span>
                     </label>
-                    <span className="text-xs font-semibold text-amber-600 tabular-nums">
+                    <span
+                      className={`text-xs font-semibold tabular-nums ${
+                        metaTitleLen > 65
+                          ? 'text-red-600'
+                          : metaTitleLen >= 45
+                            ? 'text-emerald-600'
+                            : 'text-amber-600'
+                      }`}
+                    >
                       {metaTitleLen}/60
                     </span>
                   </div>
@@ -1053,15 +1027,23 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                     <label className="text-sm font-semibold text-slate-800">
                       Meta Description <span className="text-[#DC2626]">*</span>
                     </label>
-                    <span className="text-xs font-semibold text-amber-600 tabular-nums">
-                      {metaDescLen}/250
+                    <span
+                      className={`text-xs font-semibold tabular-nums ${
+                        metaDescLen > 165
+                          ? 'text-amber-600'
+                          : metaDescLen >= 120
+                            ? 'text-emerald-600'
+                            : 'text-amber-600'
+                      }`}
+                    >
+                      {metaDescLen}/165
                     </span>
                   </div>
                   <textarea
-                    rows={3}
+                    rows={4}
                     value={metaDescription}
                     onChange={(e) => setMetaDescription(e.target.value)}
-                    placeholder="200–250 chars. Used in search results & blog listing."
+                    placeholder="120–160 chars ideal for Google search snippet & click-through rate."
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#DC2626]"
                   />
                   <div className="w-full h-1 bg-slate-200 rounded-full overflow-hidden mt-1.5">
@@ -1592,17 +1574,42 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
           className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
         >
           <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200">
+            <input
+              ref={modalFileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (!f || !mediaModalCallback) return;
+                handleUploadImageAsset(f, (asset) => {
+                  mediaModalCallback(asset.url, asset.alt);
+                  setMediaModalCallback(null);
+                  setNotice({ type: 'ok', text: `Uploaded and inserted ${asset.filename}.` });
+                });
+              }}
+            />
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200">
               <h3 className="font-bold text-lg text-slate-950">
                 Select Image from Media Library
               </h3>
-              <button
-                type="button"
-                onClick={() => setMediaModalCallback(null)}
-                className="p-1.5 rounded-full hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => modalFileInputRef.current?.click()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold"
+                >
+                  Upload New Image
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaModalCallback(null)}
+                  className="p-1.5 rounded-full hover:bg-slate-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
             {mediaAssets.length === 0 ? (
               <div className="py-12 text-center space-y-3">
@@ -1611,10 +1618,7 @@ export function AdminBlogEditor({ blogId, onNavigate }: AdminBlogEditorProps) {
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    setMediaModalCallback(null);
-                    featuredFileInputRef.current?.click();
-                  }}
+                  onClick={() => modalFileInputRef.current?.click()}
                   className="px-4 py-2 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold"
                 >
                   Upload Image Now

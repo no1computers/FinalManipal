@@ -3,10 +3,14 @@ import { GraduationCap } from 'lucide-react';
 
 export function ManipalLogo({ compact = false }: { compact?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 select-none">
+    <span
+      className={`inline-flex items-center whitespace-nowrap shrink-0 select-none ${
+        compact ? 'gap-1.5' : 'gap-2'
+      }`}
+    >
       <span
         className={`inline-flex items-center justify-center overflow-hidden shrink-0 ${
-          compact ? 'w-[36px] h-[30px]' : 'w-[44px] h-[36px] sm:w-[48px] sm:h-[40px]'
+          compact ? 'w-[30px] h-[25px]' : 'w-[44px] h-[36px] sm:w-[48px] sm:h-[40px]'
         }`}
       >
         <img
@@ -18,11 +22,23 @@ export function ManipalLogo({ compact = false }: { compact?: boolean }) {
         />
       </span>
 
-      <span className="inline-flex items-baseline gap-2 leading-none">
-        <span className="font-sans font-semibold text-[#F15A22] text-[24px] sm:text-[26px] tracking-[-0.02em]">
+      <span
+        className={`inline-flex items-baseline leading-none ${
+          compact ? 'gap-1.5' : 'gap-2'
+        }`}
+      >
+        <span
+          className={`font-sans font-semibold text-[#F15A22] tracking-[-0.02em] ${
+            compact ? 'text-[19px]' : 'text-[24px] sm:text-[26px]'
+          }`}
+        >
           Online
         </span>
-        <span className="font-serif font-normal text-[#1E1E1E] text-[24px] sm:text-[26px] tracking-[0.03em]">
+        <span
+          className={`font-serif font-normal text-[#1E1E1E] tracking-[0.03em] ${
+            compact ? 'text-[19px]' : 'text-[24px] sm:text-[26px]'
+          }`}
+        >
           MANIPAL
         </span>
       </span>

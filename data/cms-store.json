@@ -5,20 +5,13 @@
       "name": "Vidyasagar Chaurasiya",
       "email": "vidyasagarchaurasiya38@gmail.com",
       "role": "super_admin",
-      "passwordHash": "8880f8efc27dac4be5da8eeaeaf7d58768b251f75fac1eb178b7030800aed7b89945e28f91b57f92ad5f0bd881bf69af2e6adc6772e441b142cad2c03df2008d",
-      "passwordSalt": "a3f0d35d37529cb297d5e4e0f10aedc4",
+      "passwordHash": "9ddbb06a1eab932ee7cf80199d5c1208610e95bda5f239f98dc3ddff975a3c834589da445540537151a3c4f99de62dc54221d51cb697f91705bd6b0d0dd22660",
+      "passwordSalt": "4db69f62afe8294dd594018500f38031",
       "recoveryHash": "9c59a78c7a2c074c5d51a4104730a2f350da218d83d0a7d88171b5365f19b708",
       "createdAt": "2026-11-24T09:00:00.000Z"
     }
   ],
-  "sessions": [
-    {
-      "tokenHash": "ed701fad4491a95c84c95768884793998b89b19ca181e83129b99a4c1fcec313",
-      "adminId": "adm-owner-vidyasagar",
-      "createdAt": "2026-12-05T20:37:56.888Z",
-      "expiresAt": "2026-12-06T20:37:56.888Z"
-    }
-  ],
+  "sessions": [],
   "categories": [
     {
       "id": "cat-career-guidance",

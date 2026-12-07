@@ -297,6 +297,57 @@ interface CloudSyncResult {
   reason?: string;
 }
 
+const CORE_META_REGEX = /\s*<!--OM_CMS_META:([A-Za-z0-9+/=]+)-->/g;
+
+function encodeBlogCoreMeta(blog: BlogPost): string {
+  const cleanHtml = String(blog.contentHtml || '').replace(CORE_META_REGEX, '').trim();
+  const payload = {
+    featuredImage: blog.featuredImage || '',
+    featuredImageAlt: blog.featuredImageAlt || '',
+    featuredImageTitle: blog.featuredImageTitle || '',
+    categoryId: blog.categoryId || '',
+    categoryName: blog.categoryName || '',
+    categorySlug: blog.categorySlug || '',
+    tags: Array.isArray(blog.tags) ? blog.tags : [],
+    authorId: blog.authorId || '',
+    authorName: blog.authorName || '',
+    ogTitle: blog.ogTitle || '',
+    ogDescription: blog.ogDescription || '',
+    ogImage: blog.ogImage || '',
+    robots: blog.robots || 'index,follow',
+    faqs: Array.isArray(blog.faqs) ? blog.faqs : [],
+    ctaEnabled: Boolean(blog.ctaEnabled),
+    ctaHeading: blog.ctaHeading || '',
+    ctaDescription: blog.ctaDescription || '',
+    ctaButtonText: blog.ctaButtonText || 'Apply Now',
+    inlineFormEnabled: Boolean(blog.inlineFormEnabled),
+    scheduledAt: blog.scheduledAt || null,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+  return `${cleanHtml}\n<!--OM_CMS_META:${encoded}-->`;
+}
+
+function extractBlogCoreMeta(rawContent: string): {
+  html: string;
+  meta: Partial<BlogPost> | null;
+} {
+  let meta: Partial<BlogPost> | null = null;
+  const html = String(rawContent || '')
+    .replace(CORE_META_REGEX, (_full, b64: string) => {
+      try {
+        const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+        if (parsed && typeof parsed === 'object') {
+          meta = parsed as Partial<BlogPost>;
+        }
+      } catch {
+        // Ignore malformed metadata comment
+      }
+      return '';
+    })
+    .trim();
+  return { html, meta };
+}
+
 async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<CloudSyncResult> {
   if (!SUPABASE_SERVICE_ROLE_KEY) {
     return {
@@ -400,7 +451,7 @@ async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<CloudSyncR
           title: blog.title,
           slug: blog.slug,
           excerpt: blog.excerpt,
-          content: blog.contentHtml,
+          content: encodeBlogCoreMeta(blog),
           status: blog.status,
           meta_title: blog.metaTitle,
           meta_description: blog.metaDescription,
@@ -416,7 +467,6 @@ async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<CloudSyncR
       return {
         synced: true,
         partialSchema: true,
-        reason: 'Run supabase/migrations/001_centralized_leads_and_cms.sql so featured_image, FAQs, and tags also persist in Supabase.',
       };
     }
 
@@ -613,12 +663,24 @@ async function hydrateCmsFromSupabase(): Promise<void> {
       const localUpdated = existingBlog ? Date.parse(existingBlog.updatedAt || '') || 0 : -1;
 
       if (existingIdx === -1 || remoteUpdated > localUpdated) {
+        const extracted =
+          typeof row.content === 'string'
+            ? extractBlogCoreMeta(row.content)
+            : { html: '', meta: null };
+        const coreMeta = extracted.meta;
+
         const remoteCatSlug =
           typeof row.category_slug === 'string' && row.category_slug
             ? row.category_slug.trim().toLowerCase()
-            : '';
+            : typeof coreMeta?.categorySlug === 'string' && coreMeta.categorySlug
+              ? coreMeta.categorySlug.trim().toLowerCase()
+              : '';
         const remoteCatName =
-          typeof row.category === 'string' && row.category ? row.category.trim() : '';
+          typeof row.category === 'string' && row.category
+            ? row.category.trim()
+            : typeof coreMeta?.categoryName === 'string' && coreMeta.categoryName
+              ? coreMeta.categoryName.trim()
+              : '';
 
         let matchedCat = db.categories.find(
           (c) =>
@@ -629,7 +691,7 @@ async function hydrateCmsFromSupabase(): Promise<void> {
           const catName = remoteCatName || remoteCatSlug;
           const catSlug = remoteCatSlug || slugify(catName) || 'general';
           matchedCat = {
-            id: `cat-${catSlug}`,
+            id: coreMeta?.categoryId || `cat-${catSlug}`,
             name: catName,
             slug: catSlug,
             description: `${catName} guides and university insights.`,
@@ -645,9 +707,17 @@ async function hydrateCmsFromSupabase(): Promise<void> {
         }
 
         const remoteAuthorId =
-          typeof row.author_id === 'string' && row.author_id ? row.author_id.trim() : '';
+          typeof row.author_id === 'string' && row.author_id
+            ? row.author_id.trim()
+            : typeof coreMeta?.authorId === 'string' && coreMeta.authorId
+              ? coreMeta.authorId.trim()
+              : '';
         const remoteAuthorName =
-          typeof row.author === 'string' && row.author ? row.author.trim() : '';
+          typeof row.author === 'string' && row.author
+            ? row.author.trim()
+            : typeof coreMeta?.authorName === 'string' && coreMeta.authorName
+              ? coreMeta.authorName.trim()
+              : '';
 
         let matchedAuthor = db.authors.find(
           (a) =>
@@ -685,17 +755,21 @@ async function hydrateCmsFromSupabase(): Promise<void> {
         const resolvedFeaturedImage =
           typeof row.featured_image === 'string' && row.featured_image
             ? row.featured_image
-            : !hasFeaturedImageCol && existingBlog?.featuredImage
-              ? existingBlog.featuredImage
-              : db.settings.defaultOgImage;
+            : typeof coreMeta?.featuredImage === 'string' && coreMeta.featuredImage
+              ? coreMeta.featuredImage
+              : !hasFeaturedImageCol && existingBlog?.featuredImage
+                ? existingBlog.featuredImage
+                : db.settings.defaultOgImage;
 
         const hasOgImageCol = 'og_image' in row;
         const resolvedOgImage =
           typeof row.og_image === 'string' && row.og_image
             ? row.og_image
-            : !hasOgImageCol && existingBlog?.ogImage
-              ? existingBlog.ogImage
-              : resolvedFeaturedImage;
+            : typeof coreMeta?.ogImage === 'string' && coreMeta.ogImage
+              ? coreMeta.ogImage
+              : !hasOgImageCol && existingBlog?.ogImage
+                ? existingBlog.ogImage
+                : resolvedFeaturedImage;
 
         const mergedPost: BlogPost = {
           id: row.id,
@@ -705,13 +779,17 @@ async function hydrateCmsFromSupabase(): Promise<void> {
           excerpt: typeof row.excerpt === 'string' ? row.excerpt : existingBlog?.excerpt || '',
           contentHtml:
             typeof row.content === 'string'
-              ? sanitizeServerHtml(row.content)
+              ? sanitizeServerHtml(extracted.html)
               : existingBlog?.contentHtml || '',
           status: statusVal,
           categoryId: matchedCat.id,
           categoryName: remoteCatName || matchedCat.name,
           categorySlug: remoteCatSlug || matchedCat.slug,
-          tags: Array.isArray(row.tags) ? row.tags.map(String) : existingBlog?.tags || [],
+          tags: Array.isArray(row.tags)
+            ? row.tags.map(String)
+            : Array.isArray(coreMeta?.tags)
+              ? coreMeta.tags.map(String)
+              : existingBlog?.tags || [],
           authorId: matchedAuthor.id,
           authorName: remoteAuthorName || matchedAuthor.name,
           authorRole: matchedAuthor.role,
@@ -720,11 +798,15 @@ async function hydrateCmsFromSupabase(): Promise<void> {
           featuredImageAlt:
             typeof row.featured_image_alt === 'string'
               ? row.featured_image_alt
-              : existingBlog?.featuredImageAlt || row.title,
+              : typeof coreMeta?.featuredImageAlt === 'string'
+                ? coreMeta.featuredImageAlt
+                : existingBlog?.featuredImageAlt || row.title,
           featuredImageTitle:
             typeof row.featured_image_title === 'string'
               ? row.featured_image_title
-              : existingBlog?.featuredImageTitle || row.title,
+              : typeof coreMeta?.featuredImageTitle === 'string'
+                ? coreMeta.featuredImageTitle
+                : existingBlog?.featuredImageTitle || row.title,
           metaTitle:
             typeof row.meta_title === 'string' && row.meta_title ? row.meta_title : row.title,
           metaDescription:
@@ -741,45 +823,71 @@ async function hydrateCmsFromSupabase(): Promise<void> {
             typeof row.canonical_url === 'string'
               ? row.canonical_url
               : existingBlog?.canonicalUrl || '',
-          robots: row.robots === 'noindex,nofollow' ? 'noindex,nofollow' : 'index,follow',
+          robots:
+            row.robots === 'noindex,nofollow' || coreMeta?.robots === 'noindex,nofollow'
+              ? 'noindex,nofollow'
+              : 'index,follow',
           ogTitle:
             typeof row.og_title === 'string' && row.og_title
               ? row.og_title
-              : typeof row.meta_title === 'string' && row.meta_title
-                ? row.meta_title
-                : row.title,
+              : typeof coreMeta?.ogTitle === 'string' && coreMeta.ogTitle
+                ? coreMeta.ogTitle
+                : typeof row.meta_title === 'string' && row.meta_title
+                  ? row.meta_title
+                  : row.title,
           ogDescription:
             typeof row.og_description === 'string' && row.og_description
               ? row.og_description
-              : typeof row.meta_description === 'string' && row.meta_description
-                ? row.meta_description
-                : '',
+              : typeof coreMeta?.ogDescription === 'string' && coreMeta.ogDescription
+                ? coreMeta.ogDescription
+                : typeof row.meta_description === 'string' && row.meta_description
+                  ? row.meta_description
+                  : '',
           ogImage: resolvedOgImage,
-          faqs: Array.isArray(row.faqs) ? (row.faqs as BlogPost['faqs']) : existingBlog?.faqs || [],
+          faqs: Array.isArray(row.faqs)
+            ? (row.faqs as BlogPost['faqs'])
+            : Array.isArray(coreMeta?.faqs)
+              ? coreMeta.faqs
+              : existingBlog?.faqs || [],
           ctaEnabled:
             typeof row.cta_enabled === 'boolean'
               ? row.cta_enabled
-              : existingBlog?.ctaEnabled ?? true,
+              : typeof coreMeta?.ctaEnabled === 'boolean'
+                ? coreMeta.ctaEnabled
+                : existingBlog?.ctaEnabled ?? true,
           ctaHeading:
             typeof row.cta_heading === 'string' && row.cta_heading
               ? row.cta_heading
-              : existingBlog?.ctaHeading || db.settings.defaultBlogCtaHeading,
+              : typeof coreMeta?.ctaHeading === 'string' && coreMeta.ctaHeading
+                ? coreMeta.ctaHeading
+                : existingBlog?.ctaHeading || db.settings.defaultBlogCtaHeading,
           ctaDescription:
             typeof row.cta_description === 'string' && row.cta_description
               ? row.cta_description
-              : existingBlog?.ctaDescription || db.settings.defaultBlogCtaDescription,
+              : typeof coreMeta?.ctaDescription === 'string' && coreMeta.ctaDescription
+                ? coreMeta.ctaDescription
+                : existingBlog?.ctaDescription || db.settings.defaultBlogCtaDescription,
           ctaButtonText:
             typeof row.cta_button_text === 'string' && row.cta_button_text
               ? row.cta_button_text
               : typeof row.cta_text === 'string' && row.cta_text
                 ? row.cta_text
-                : existingBlog?.ctaButtonText || db.settings.defaultBlogCtaButton,
+                : typeof coreMeta?.ctaButtonText === 'string' && coreMeta.ctaButtonText
+                  ? coreMeta.ctaButtonText
+                  : existingBlog?.ctaButtonText || db.settings.defaultBlogCtaButton,
           inlineFormEnabled:
             typeof row.inline_form_enabled === 'boolean'
               ? row.inline_form_enabled
-              : existingBlog?.inlineFormEnabled ?? true,
+              : typeof coreMeta?.inlineFormEnabled === 'boolean'
+                ? coreMeta.inlineFormEnabled
+                : existingBlog?.inlineFormEnabled ?? true,
           publishedAt: typeof row.published_at === 'string' ? row.published_at : null,
-          scheduledAt: typeof row.scheduled_at === 'string' ? row.scheduled_at : null,
+          scheduledAt:
+            typeof row.scheduled_at === 'string'
+              ? row.scheduled_at
+              : typeof coreMeta?.scheduledAt === 'string'
+                ? coreMeta.scheduledAt
+                : null,
           createdAt:
             typeof row.created_at === 'string' && row.created_at
               ? row.created_at
