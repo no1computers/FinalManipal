@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { RankingsSection } from './components/RankingsSection';
@@ -14,63 +15,106 @@ import { AdmissionProcessSection } from './components/AdmissionProcessSection';
 import { FaqAndBlogsSection } from './components/FaqAndBlogsSection';
 import { CounsellorAndFooter } from './components/CounsellorAndFooter';
 import { FloatingChatWidgets } from './components/FloatingChatWidgets';
+import {
+  ApplicationModal,
+  CourseDetailModal,
+  CourseFinderModal,
+  ImmersionModal,
+  PlacementModal,
+  SearchModal,
+} from './components/Modals';
 import type { AdminSection } from './pages/admin/AdminLayout';
 
-const ApplicationModal = lazy(() =>
-  import('./components/Modals').then((m) => ({ default: m.ApplicationModal }))
-);
-const CourseDetailModal = lazy(() =>
-  import('./components/Modals').then((m) => ({ default: m.CourseDetailModal }))
-);
-const CourseFinderModal = lazy(() =>
-  import('./components/Modals').then((m) => ({ default: m.CourseFinderModal }))
-);
-const ImmersionModal = lazy(() =>
-  import('./components/Modals').then((m) => ({ default: m.ImmersionModal }))
-);
-const PlacementModal = lazy(() =>
-  import('./components/Modals').then((m) => ({ default: m.PlacementModal }))
-);
-const SearchModal = lazy(() =>
-  import('./components/Modals').then((m) => ({ default: m.SearchModal }))
-);
-const BlogsPage = lazy(() =>
+function lazyWithRetry<T extends ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await loader();
+      } catch (err) {
+        lastError = err;
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError;
+  });
+}
+
+class ChunkErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-[40vh] flex flex-col items-center justify-center p-8 text-center">
+          <p className="text-sm font-medium text-neutral-700">
+            This view could not finish loading due to a network refresh.
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-4 px-5 py-2 bg-[#F26522] hover:bg-[#D95212] text-white text-xs font-semibold rounded-full transition-colors"
+          >
+            Reload Page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const BlogsPage = lazyWithRetry(() =>
   import('./pages/BlogsPage').then((m) => ({ default: m.BlogsPage }))
 );
-const BlogPostPage = lazy(() =>
+const BlogPostPage = lazyWithRetry(() =>
   import('./pages/BlogPostPage').then((m) => ({ default: m.BlogPostPage }))
 );
-const CourseDetailPage = lazy(() =>
+const CourseDetailPage = lazyWithRetry(() =>
   import('./pages/CourseDetailPage').then((m) => ({ default: m.CourseDetailPage }))
 );
-const AdminAuthPage = lazy(() =>
+const AdminAuthPage = lazyWithRetry(() =>
   import('./pages/admin/AdminAuthPage').then((m) => ({ default: m.AdminAuthPage }))
 );
-const AdminLayout = lazy(() =>
+const AdminLayout = lazyWithRetry(() =>
   import('./pages/admin/AdminLayout').then((m) => ({ default: m.AdminLayout }))
 );
-const AdminDashboard = lazy(() =>
+const AdminDashboard = lazyWithRetry(() =>
   import('./pages/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
-const AdminBlogsList = lazy(() =>
+const AdminBlogsList = lazyWithRetry(() =>
   import('./pages/admin/AdminBlogsList').then((m) => ({ default: m.AdminBlogsList }))
 );
-const AdminBlogEditor = lazy(() =>
+const AdminBlogEditor = lazyWithRetry(() =>
   import('./pages/admin/AdminBlogEditor').then((m) => ({ default: m.AdminBlogEditor }))
 );
-const AdminCategories = lazy(() =>
+const AdminCategories = lazyWithRetry(() =>
   import('./pages/admin/AdminCategories').then((m) => ({ default: m.AdminCategories }))
 );
-const AdminAuthors = lazy(() =>
+const AdminAuthors = lazyWithRetry(() =>
   import('./pages/admin/AdminAuthors').then((m) => ({ default: m.AdminAuthors }))
 );
-const AdminMediaLibrary = lazy(() =>
+const AdminMediaLibrary = lazyWithRetry(() =>
   import('./pages/admin/AdminMediaLibrary').then((m) => ({ default: m.AdminMediaLibrary }))
 );
-const AdminLeads = lazy(() =>
+const AdminLeads = lazyWithRetry(() =>
   import('./pages/admin/AdminLeads').then((m) => ({ default: m.AdminLeads }))
 );
-const AdminSettings = lazy(() =>
+const AdminSettings = lazyWithRetry(() =>
   import('./pages/admin/AdminSettings').then((m) => ({ default: m.AdminSettings }))
 );
 import { authApi, publicCmsApi, setInMemoryAuthToken } from './services/cmsApi';
@@ -383,23 +427,25 @@ export default function App() {
 
     if (!adminUser) {
       return (
-        <Suspense
-          fallback={
-            <div className="min-h-screen bg-neutral-100 flex items-center justify-center text-sm text-neutral-600">
-              Loading Online Manipal Admin...
-            </div>
-          }
-        >
-          <AdminAuthPage
-            onAuthenticated={(u) => {
-              setAdminUser(u);
-              if (normalizedPath === '/admin/login') {
-                navigate('/admin/');
-              }
-            }}
-            onNavigateHome={() => navigate('/')}
-          />
-        </Suspense>
+        <ChunkErrorBoundary>
+          <Suspense
+            fallback={
+              <div className="min-h-screen bg-neutral-100 flex items-center justify-center text-sm text-neutral-600">
+                Loading Online Manipal Admin...
+              </div>
+            }
+          >
+            <AdminAuthPage
+              onAuthenticated={(u) => {
+                setAdminUser(u);
+                if (normalizedPath === '/admin/login') {
+                  navigate('/admin/');
+                }
+              }}
+              onNavigateHome={() => navigate('/')}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       );
     }
 
@@ -416,15 +462,17 @@ export default function App() {
             onSelectCourse={openCourseDetail}
             onNavigate={navigate}
           />
-          <Suspense fallback={<div className="pt-32 pb-20 text-center text-sm text-neutral-500">Loading preview...</div>}>
-            <BlogPostPage
-              previewId={previewId}
-              onNavigate={navigate}
-              onOpenApplyWithBlog={(title, slug) =>
-                handleOpenApply(undefined, undefined, { title, slug })
-              }
-            />
-          </Suspense>
+          <ChunkErrorBoundary>
+            <Suspense fallback={<div className="pt-32 pb-20 text-center text-sm text-neutral-500">Loading preview...</div>}>
+              <BlogPostPage
+                previewId={previewId}
+                onNavigate={navigate}
+                onOpenApplyWithBlog={(title, slug) =>
+                  handleOpenApply(undefined, undefined, { title, slug })
+                }
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
         </div>
       );
     }
@@ -451,31 +499,33 @@ export default function App() {
     };
 
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-neutral-100 flex items-center justify-center text-sm text-neutral-600">
-            Loading workspace...
-          </div>
-        }
-      >
-        <AdminLayout
-          user={adminUser}
-          activeSection={activeSection}
-          onNavigate={navigate}
-          onLogout={handleLogout}
+      <ChunkErrorBoundary>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-neutral-100 flex items-center justify-center text-sm text-neutral-600">
+              Loading workspace...
+            </div>
+          }
         >
-          {activeSection === 'dashboard' && <AdminDashboard onNavigate={navigate} />}
-          {activeSection === 'blogs' && <AdminBlogsList onNavigate={navigate} />}
-          {activeSection === 'editor' && (
-            <AdminBlogEditor key={editBlogId || 'new-blog'} blogId={editBlogId} onNavigate={navigate} />
-          )}
-          {activeSection === 'categories' && <AdminCategories />}
-          {activeSection === 'authors' && <AdminAuthors />}
-          {activeSection === 'media' && <AdminMediaLibrary />}
-          {activeSection === 'leads' && <AdminLeads />}
-          {activeSection === 'settings' && <AdminSettings currentUser={adminUser} />}
-        </AdminLayout>
-      </Suspense>
+          <AdminLayout
+            user={adminUser}
+            activeSection={activeSection}
+            onNavigate={navigate}
+            onLogout={handleLogout}
+          >
+            {activeSection === 'dashboard' && <AdminDashboard onNavigate={navigate} />}
+            {activeSection === 'blogs' && <AdminBlogsList onNavigate={navigate} />}
+            {activeSection === 'editor' && (
+              <AdminBlogEditor key={editBlogId || 'new-blog'} blogId={editBlogId} onNavigate={navigate} />
+            )}
+            {activeSection === 'categories' && <AdminCategories />}
+            {activeSection === 'authors' && <AdminAuthors />}
+            {activeSection === 'media' && <AdminMediaLibrary />}
+            {activeSection === 'leads' && <AdminLeads />}
+            {activeSection === 'settings' && <AdminSettings currentUser={adminUser} />}
+          </AdminLayout>
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
 
@@ -504,35 +554,41 @@ export default function App() {
 
       {isCourseDetailRoute && courseDetailSlug ? (
         <main>
-          <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading course details...</div>}>
-            <CourseDetailPage
-              courseId={courseDetailSlug}
-              onNavigate={navigate}
-              onOpenApply={(course) => handleOpenApply(course)}
-            />
-          </Suspense>
+          <ChunkErrorBoundary>
+            <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading course details...</div>}>
+              <CourseDetailPage
+                courseId={courseDetailSlug}
+                onNavigate={navigate}
+                onOpenApply={(course) => handleOpenApply(course)}
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
         </main>
       ) : isBlogsListRoute || isBlogCategoryRoute ? (
         <main>
-          <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading articles...</div>}>
-            <BlogsPage
-              initialCategorySlug={categorySlug || 'all'}
-              onNavigate={navigate}
-              onOpenApply={() => handleOpenApply()}
-            />
-          </Suspense>
+          <ChunkErrorBoundary>
+            <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading articles...</div>}>
+              <BlogsPage
+                initialCategorySlug={categorySlug || 'all'}
+                onNavigate={navigate}
+                onOpenApply={() => handleOpenApply()}
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
         </main>
       ) : isBlogDetailRoute && blogSlug ? (
         <main>
-          <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading article...</div>}>
-            <BlogPostPage
-              slug={blogSlug}
-              onNavigate={navigate}
-              onOpenApplyWithBlog={(title, slug) =>
-                handleOpenApply(undefined, undefined, { title, slug })
-              }
-            />
-          </Suspense>
+          <ChunkErrorBoundary>
+            <Suspense fallback={<div className="pt-36 pb-24 text-center text-sm text-neutral-500">Loading article...</div>}>
+              <BlogPostPage
+                slug={blogSlug}
+                onNavigate={navigate}
+                onOpenApplyWithBlog={(title, slug) =>
+                  handleOpenApply(undefined, undefined, { title, slug })
+                }
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
         </main>
       ) : isNotFoundRoute ? (
         <main className="pt-36 pb-24 px-4 text-center max-w-xl mx-auto">
@@ -621,63 +677,61 @@ export default function App() {
         leadSourceBlogSlug={blogSlug}
       />
 
-      {/* Interactive Overlays (Code-Split On Demand) */}
-      <Suspense fallback={null}>
-        {applyModalOpen && (
-          <ApplicationModal
-            isOpen={applyModalOpen}
-            preselectedCourse={applyPreselectCourse}
-            preselectedSpecialization={applyPreselectSpec}
-            sourceType={applySourceType}
-            sourceBlogTitle={applyBlogTitle}
-            sourceBlogSlug={applyBlogSlug}
-            onClose={() => setApplyModalOpen(false)}
-          />
-        )}
+      {/* Interactive Overlays */}
+      {applyModalOpen && (
+        <ApplicationModal
+          isOpen={applyModalOpen}
+          preselectedCourse={applyPreselectCourse}
+          preselectedSpecialization={applyPreselectSpec}
+          sourceType={applySourceType}
+          sourceBlogTitle={applyBlogTitle}
+          sourceBlogSlug={applyBlogSlug}
+          onClose={() => setApplyModalOpen(false)}
+        />
+      )}
 
-        {selectedCourseDetail && (
-          <CourseDetailModal
-            course={selectedCourseDetail}
-            onClose={() => setSelectedCourseDetail(null)}
-            onApply={(course) => {
-              setSelectedCourseDetail(null);
-              handleOpenApply(course);
-            }}
-          />
-        )}
+      {selectedCourseDetail && (
+        <CourseDetailModal
+          course={selectedCourseDetail}
+          onClose={() => setSelectedCourseDetail(null)}
+          onApply={(course) => {
+            setSelectedCourseDetail(null);
+            handleOpenApply(course);
+          }}
+        />
+      )}
 
-        {quizOpen && (
-          <CourseFinderModal
-            isOpen={quizOpen}
-            onClose={() => setQuizOpen(false)}
-            onSelectCourse={openCourseDetail}
-            onApplyCourse={(course) => handleOpenApply(course)}
-          />
-        )}
+      {quizOpen && (
+        <CourseFinderModal
+          isOpen={quizOpen}
+          onClose={() => setQuizOpen(false)}
+          onSelectCourse={openCourseDetail}
+          onApplyCourse={(course) => handleOpenApply(course)}
+        />
+      )}
 
-        {searchOpen && (
-          <SearchModal
-            isOpen={searchOpen}
-            onClose={() => setSearchOpen(false)}
-            onSelectCourse={openCourseDetail}
-            onSelectSpecialization={handleSelectSpecialization}
-            onSelectBlog={(slug) => navigate(`/blogs/${slug}/`)}
-            liveBlogs={publishedBlogs}
-          />
-        )}
+      {searchOpen && (
+        <SearchModal
+          isOpen={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          onSelectCourse={openCourseDetail}
+          onSelectSpecialization={handleSelectSpecialization}
+          onSelectBlog={(slug) => navigate(`/blogs/${slug}/`)}
+          liveBlogs={publishedBlogs}
+        />
+      )}
 
-        {selectedImmersion && (
-          <ImmersionModal moment={selectedImmersion} onClose={() => setSelectedImmersion(null)} />
-        )}
+      {selectedImmersion && (
+        <ImmersionModal moment={selectedImmersion} onClose={() => setSelectedImmersion(null)} />
+      )}
 
-        {placementModalOpen && (
-          <PlacementModal
-            isOpen={placementModalOpen}
-            onClose={() => setPlacementModalOpen(false)}
-            onApplyClick={() => handleOpenApply()}
-          />
-        )}
-      </Suspense>
+      {placementModalOpen && (
+        <PlacementModal
+          isOpen={placementModalOpen}
+          onClose={() => setPlacementModalOpen(false)}
+          onApplyClick={() => handleOpenApply()}
+        />
+      )}
 
       <FloatingChatWidgets />
     </div>
