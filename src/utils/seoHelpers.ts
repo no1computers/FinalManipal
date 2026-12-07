@@ -60,7 +60,8 @@ export function extractTocAndInjectHeadingIds(html: string): {
 
       const count = usedIds.get(baseId) ?? 0;
       usedIds.set(baseId, count + 1);
-      const uniqueId = count === 0 ? baseId : `${baseId}-${count + 1}`;
+      const rawId = count === 0 ? baseId : `${baseId}-${count + 1}`;
+      const uniqueId = rawId.replace(/[^a-z0-9-]/g, '') || `section-${toc.length + 1}`;
 
       toc.push({ id: uniqueId, text, level });
 

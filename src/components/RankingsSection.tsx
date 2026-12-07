@@ -48,47 +48,47 @@ const RANKING_CARDS: RankingCardItem[] = [
     id: 'mahe-nirf',
     ribbon: 'MAHE Rank 3',
     caption: "Amongst India's Top 3 Universities (2025)",
-    imageSrc: '/assets/rankings/nirf.png',
+    imageSrc: '/assets/rankings/nirf.webp',
     imageAlt: 'NIRF National Institutional Ranking Framework logo',
   },
   {
     id: 'mahe-naac',
     ribbon: 'MAHE',
     caption: 'Achieved Highest Accreditation Grade by NAAC',
-    imageSrc: '/assets/rankings/naac_app.png',
+    imageSrc: '/assets/rankings/naac_app.webp',
     imageAlt: 'NAAC Accredited with Grade A++ emblem',
   },
   {
     id: 'muj-qs',
     ribbon: 'MUJ',
     caption: 'Rated 5-Star for Online Learning by QS',
-    imageSrc: '/assets/rankings/qs_5star.png',
+    imageSrc: '/assets/rankings/qs_5star.webp',
     imageAlt: 'QS 5-Star Online Learning emblem',
   },
   {
     id: 'ugc-entitled',
     caption: 'UGC-entitled Online Degrees Equivalent to Campus Degree',
-    imageSrc: '/assets/rankings/ugc.png',
+    imageSrc: '/assets/rankings/ugc.webp',
     imageAlt: 'University Grants Commission UGC emblem',
   },
   {
     id: 'mahe-ioe',
     ribbon: 'MAHE',
     caption: "Among India’s Few Universities Granted IOE Status",
-    imageSrc: '/assets/rankings/ioe.png',
+    imageSrc: '/assets/rankings/ioe.webp',
     imageAlt: 'Institution of Eminence by Government of India logo',
   },
   {
     id: 'muj-nirf',
     ribbon: 'MUJ Rank 58',
     caption: "Ranked 58 amongst India's Top Universities in 2025",
-    imageSrc: '/assets/rankings/nirf.png',
+    imageSrc: '/assets/rankings/nirf.webp',
     imageAlt: 'NIRF National Institutional Ranking Framework logo',
   },
   {
     id: 'smu-naac',
     caption: 'NAAC A+ Accredited University',
-    imageSrc: '/assets/rankings/naac_ap.png',
+    imageSrc: '/assets/rankings/naac_ap.webp',
     imageAlt: 'NAAC Accredited with Grade A+ emblem',
   },
 ];
@@ -162,6 +162,8 @@ export function RankingsSection() {
                 <img
                   src={card.imageSrc}
                   alt={card.imageAlt}
+                  width={180}
+                  height={180}
                   loading="lazy"
                   decoding="async"
                   className="w-full h-full object-contain"

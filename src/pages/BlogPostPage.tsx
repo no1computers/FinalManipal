@@ -318,6 +318,8 @@ export function BlogPostPage({
                   alt={blog.featuredImageAlt || blog.title}
                   title={blog.featuredImageTitle || blog.title}
                   fallbackTitle={blog.title}
+                  loading="eager"
+                  fetchPriority="high"
                   className="w-full h-full object-cover"
                 />
               </div>

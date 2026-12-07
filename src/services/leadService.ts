@@ -1,4 +1,3 @@
-import { SUPABASE_TABLE_NAME, supabase } from '../lib/supabase';
 import type { LeadRecord, LeadSourceType } from '../types/cms';
 import { generateManipalRefId } from '../utils/enquiryNotify';
 
@@ -138,7 +137,42 @@ export async function submitAdmissionLead(input: SubmitLeadInput): Promise<Submi
     status: 'new',
   };
 
-  // Attempt 1: Full centralized schema payload
+  // Attempt 1: Server proxy (/api/leads) handles full vs legacy schema cleanly with rate limiting & validation
+  try {
+    const proxyRes = await fetch('/api/leads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fullPayload),
+    });
+    const proxyData = (await proxyRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      usedFallbackColumns?: boolean;
+    };
+    if (proxyRes.ok && proxyData.ok) {
+      RECENT_SUBMISSIONS.set(dedupeKey, Date.now());
+      return {
+        ok: true,
+        refId,
+        persistedToSupabase: true,
+        usedFallbackColumns: Boolean(proxyData.usedFallbackColumns),
+      };
+    }
+    if (proxyRes.status === 400 || proxyRes.status === 429) {
+      return {
+        ok: false,
+        refId,
+        persistedToSupabase: false,
+        usedFallbackColumns: false,
+        error: proxyData.error || 'Please verify your enquiry details and try again.',
+      };
+    }
+  } catch {
+    // Network unreachable — fall back to direct Supabase browser insert below
+  }
+
+  // Fallback: Direct Supabase browser insert if server proxy is unavailable
+  const { SUPABASE_TABLE_NAME, supabase } = await import('../lib/supabase');
   const { error: fullErr } = await supabase.from(SUPABASE_TABLE_NAME).insert([fullPayload]);
 
   if (!fullErr) {
@@ -151,7 +185,6 @@ export async function submitAdmissionLead(input: SubmitLeadInput): Promise<Submi
     };
   }
 
-  // Attempt 2: Compatible fallback when optional tracking columns haven't been migrated yet
   if (isMissingColumnError(fullErr)) {
     const legacyCompatPayload = {
       name: cleanName,
@@ -192,31 +225,6 @@ export async function submitAdmissionLead(input: SubmitLeadInput): Promise<Submi
       }
     }
 
-    // Attempt 3: Server proxy (/api/leads) which can use SUPABASE_SERVICE_ROLE_KEY if configured
-    try {
-      const proxyRes = await fetch('/api/leads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(fullPayload),
-      });
-      const proxyData = (await proxyRes.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        usedFallbackColumns?: boolean;
-      };
-      if (proxyRes.ok && proxyData.ok) {
-        RECENT_SUBMISSIONS.set(dedupeKey, Date.now());
-        return {
-          ok: true,
-          refId,
-          persistedToSupabase: true,
-          usedFallbackColumns: Boolean(proxyData.usedFallbackColumns),
-        };
-      }
-    } catch {
-      // Ignore network fallback failure and surface original Supabase error below
-    }
-
     return {
       ok: false,
       refId,
@@ -224,31 +232,6 @@ export async function submitAdmissionLead(input: SubmitLeadInput): Promise<Submi
       usedFallbackColumns: true,
       error: legacyErr.message || 'Unable to save your enquiry right now. Please try again.',
     };
-  }
-
-  // Attempt 3 (when fullErr was non-missing-column, e.g. 42501 RLS): Server proxy (/api/leads)
-  try {
-    const proxyRes = await fetch('/api/leads', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fullPayload),
-    });
-    const proxyData = (await proxyRes.json().catch(() => ({}))) as {
-      ok?: boolean;
-      error?: string;
-      usedFallbackColumns?: boolean;
-    };
-    if (proxyRes.ok && proxyData.ok) {
-      RECENT_SUBMISSIONS.set(dedupeKey, Date.now());
-      return {
-        ok: true,
-        refId,
-        persistedToSupabase: true,
-        usedFallbackColumns: Boolean(proxyData.usedFallbackColumns),
-      };
-    }
-  } catch {
-    // Ignore proxy failure and surface Supabase error below
   }
 
   return {

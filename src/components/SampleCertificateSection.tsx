@@ -10,8 +10,10 @@ export function SampleCertificateSection({ onApplyClick }: SampleCertificateSect
           {/* Left: Official Sample Degree Certificate */}
           <div className="md:col-span-5 flex justify-center md:justify-end">
             <img
-              src="/assets/certificate/sample_certificate.png"
+              src="/assets/certificate/sample_certificate.webp"
               alt="Sample Certificate of Online Manipal"
+              width={440}
+              height={310}
               referrerPolicy="no-referrer"
               loading="lazy"
               decoding="async"

@@ -250,14 +250,14 @@ function createInitialSeed(): CmsDatabase {
   const media: MediaAsset[] = [
     {
       id: 'media-ugc-approval-guide',
-      filename: 'Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
-      url: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
+      filename: 'Online_Manipal_UGC_Approval_Guide_d749a9dc.webp',
+      url: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.webp',
       alt: 'Is Online Manipal University UGC Approved and Valid (2027 Guide) - UGC-DEB Entitlement',
       title: 'Is Online Manipal University UGC Approved & Valid? (2027 Guide)',
-      mimeType: 'image/png',
-      sizeBytes: 340000,
-      width: 1200,
-      height: 675,
+      mimeType: 'image/webp',
+      sizeBytes: 166000,
+      width: 1672,
+      height: 941,
       createdAt: created,
     },
     {
@@ -386,7 +386,7 @@ function createInitialSeed(): CmsDatabase {
       authorName: 'Online Manipal Editorial Desk',
       authorRole: 'Admissions & Accreditation Research Team',
       authorBio: authors[2].bio,
-      featuredImage: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
+      featuredImage: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.webp',
       featuredImageAlt: 'Is Online Manipal University UGC Approved and Valid (2027 Guide) - UGC-DEB Entitlement',
       featuredImageTitle: 'Is Online Manipal University UGC Approved & Valid? (2027 Guide)',
       metaTitle: 'Online Manipal University: UGC-DEB, NAAC & AICTE Facts',
@@ -398,7 +398,7 @@ function createInitialSeed(): CmsDatabase {
       ogTitle: 'Is a Degree from Online Manipal Valid? UGC, NAAC and AICTE Facts',
       ogDescription:
         'See how UGC-DEB entitlement, NAAC grades, and AICTE rules work, and how to verify your Online Manipal program before you enroll.',
-      ogImage: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png',
+      ogImage: '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.webp',
       faqs: [
         {
           id: 'faq-valid-1',
@@ -707,7 +707,7 @@ function createInitialSeed(): CmsDatabase {
     universityName: 'Online Manipal',
     universitySlug: 'online-manipal',
     siteTagline: 'UGC-Entitled Online Degrees from MAHE, Manipal University Jaipur & Sikkim Manipal University',
-    defaultCanonicalBase: 'https://www.onlinemanipal.com',
+    defaultCanonicalBase: 'https://manipaladmission.online',
     defaultOgImage: '/src/assets/images/campus_manipal_modern_1795718035391.jpg',
     defaultAuthorId: 'auth-editorial',
     counsellorPhone: '+91 63886 03391',
@@ -743,11 +743,35 @@ export function readDb(): CmsDatabase {
     writeDb(initial);
     return initial;
   }
-  const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-  const parsed = JSON.parse(raw) as CmsDatabase;
-  cachedDb = parsed;
-  ensureLockedOwnerAdmin(parsed);
-  return parsed;
+  try {
+    const raw = fs.readFileSync(STORE_PATH, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<CmsDatabase>;
+    const seed = createInitialSeed();
+    const safeDb: CmsDatabase = {
+      admins: Array.isArray(parsed.admins) ? parsed.admins : seed.admins,
+      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      categories:
+        Array.isArray(parsed.categories) && parsed.categories.length > 0
+          ? parsed.categories
+          : seed.categories,
+      authors:
+        Array.isArray(parsed.authors) && parsed.authors.length > 0 ? parsed.authors : seed.authors,
+      media: Array.isArray(parsed.media) ? parsed.media : seed.media,
+      blogs: Array.isArray(parsed.blogs) ? parsed.blogs : seed.blogs,
+      settings:
+        parsed.settings && typeof parsed.settings === 'object'
+          ? { ...seed.settings, ...parsed.settings }
+          : seed.settings,
+    };
+    cachedDb = safeDb;
+    ensureLockedOwnerAdmin(safeDb);
+    return safeDb;
+  } catch (err) {
+    console.warn('CMS store JSON unreadable; reinitializing safe baseline:', err);
+    const fallback = createInitialSeed();
+    writeDb(fallback);
+    return fallback;
+  }
 }
 
 export function writeDb(db: CmsDatabase): void {

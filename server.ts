@@ -28,6 +28,7 @@ import type { BlogPost, BlogStatus, LeadRecord, MediaAsset } from './src/types/c
 
 dotenv.config();
 
+const SERVER_STARTED_AT = Date.now();
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'public', 'uploads', 'media');
@@ -63,18 +64,67 @@ function getServerSupabaseClient() {
   });
 }
 
-// Per-IP login rate limiter
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-function checkLoginRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const entry = loginAttempts.get(ip);
-  if (!entry || entry.resetAt <= now) {
-    loginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60_000 });
+// Bounded per-IP sliding window rate limiter with stale entry pruning
+function createRateLimiter(windowMs: number, maxRequests: number) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return function check(ip: string): boolean {
+    const now = Date.now();
+    if (buckets.size > 500) {
+      for (const [k, v] of buckets.entries()) {
+        if (v.resetAt <= now) buckets.delete(k);
+      }
+    }
+    const entry = buckets.get(ip);
+    if (!entry || entry.resetAt <= now) {
+      buckets.set(ip, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (entry.count >= maxRequests) return false;
+    entry.count += 1;
     return true;
+  };
+}
+
+const checkLoginRateLimit = createRateLimiter(15 * 60_000, 25);
+const checkLeadRateLimit = createRateLimiter(15 * 60_000, 15);
+const checkUploadRateLimit = createRateLimiter(15 * 60_000, 60);
+
+function asyncHandler(
+  fn: (req: AuthedRequest, res: Response, next: NextFunction) => unknown
+) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
+function hasValidImageMagicBytes(buffer: Buffer, mimeType: string): boolean {
+  if (buffer.byteLength < 12) return false;
+  if (mimeType === 'image/png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
   }
-  if (entry.count >= 25) return false;
-  entry.count += 1;
-  return true;
+  if (mimeType === 'image/jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === 'image/gif') {
+    const sig = buffer.subarray(0, 6).toString('ascii');
+    return sig === 'GIF87a' || sig === 'GIF89a';
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
 }
 
 const SESSION_COOKIE_NAME = 'om_cms_session';
@@ -163,10 +213,10 @@ function requireCsrfOnCookieMutations(req: Request, res: Response, next: NextFun
     return;
   }
 
-  // Verify Origin if browser sent one
+  // Verify Origin (or Referer fallback) against current host
+  const reqHost = (req.headers['x-forwarded-host'] as string) || req.get('host') || '';
   const originHeader = req.headers.origin;
   if (originHeader) {
-    const reqHost = (req.headers['x-forwarded-host'] as string) || req.get('host') || '';
     try {
       const originHost = new URL(originHeader).host;
       if (reqHost && originHost !== reqHost) {
@@ -175,6 +225,17 @@ function requireCsrfOnCookieMutations(req: Request, res: Response, next: NextFun
       }
     } catch {
       res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+  } else if (req.headers.referer) {
+    try {
+      const refHost = new URL(req.headers.referer).host;
+      if (reqHost && refHost !== reqHost) {
+        res.status(403).json({ error: 'Cross-origin referer rejected.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Invalid request referer.' });
       return;
     }
   }
@@ -279,11 +340,30 @@ async function syncSingleAdminToSupabase(admin: AdminUserRecord): Promise<void> 
   }
 }
 
-async function hydrateSingleAdminFromSupabase(db: ReturnType<typeof readDb>): Promise<void> {
+let lastAdminHydrationAt = 0;
+let activeAdminHydration: Promise<void> | null = null;
+
+async function hydrateSingleAdminFromSupabase(
+  db: ReturnType<typeof readDb>,
+  force = false
+): Promise<void> {
   ensureLockedOwnerAdmin(db);
   if (!SUPABASE_SERVICE_ROLE_KEY) return;
+  const now = Date.now();
+  if (!force && now - lastAdminHydrationAt < 60_000) {
+    return;
+  }
+  if (activeAdminHydration) {
+    await Promise.race([
+      activeAdminHydration,
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]);
+    return;
+  }
   const existing = db.admins.find((a) => a.email.trim().toLowerCase() === LOCKED_OWNER_EMAIL);
   if (!existing) return;
+
+  activeAdminHydration = (async () => {
 
   try {
     const supa = getServerSupabaseClient();
@@ -329,7 +409,16 @@ async function hydrateSingleAdminFromSupabase(db: ReturnType<typeof readDb>): Pr
     }
   } catch {
     // Non-blocking cloud admin hydrate
+  } finally {
+    lastAdminHydrationAt = Date.now();
+    activeAdminHydration = null;
   }
+  })();
+
+  await Promise.race([
+    activeAdminHydration,
+    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+  ]);
 }
 
 interface CloudSyncResult {
@@ -1310,8 +1399,8 @@ function formatBlogZodError(err: z.ZodError): string {
 }
 
 async function startServer() {
-  await hydrateCmsFromSupabase();
-  await hydrateSingleAdminFromSupabase(readDb());
+  // Fast synchronous local owner & store initialization so server binds immediately
+  ensureLockedOwnerAdmin(readDb());
 
   const app = express();
   app.set('trust proxy', 1);
@@ -1319,9 +1408,39 @@ async function startServer() {
   app.use(compression({ threshold: 1024 }));
   app.use(express.json({ limit: '8mb' }));
 
+  // Production HTTPS redirect behind reverse proxy (excludes localhost & health probe)
   app.use((req, res, next) => {
+    if (IS_PROD && req.path !== '/api/health' && req.path !== '/api/health/db') {
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+      const host = ((req.headers['x-forwarded-host'] as string) || req.get('host') || '').toLowerCase();
+      const isLocal = host.startsWith('localhost') || host.startsWith('127.0.0.1');
+      if (!isLocal && forwardedProto === 'http' && host) {
+        res.redirect(301, `https://${host}${req.originalUrl}`);
+        return;
+      }
+    }
+    next();
+  });
+
+  // Security & Caching headers (keeps iframe compatibility intact; omits X-Frame-Options)
+  app.use((req, res, next) => {
+    const isHttps =
+      req.secure ||
+      String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), interest-cohort=()');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (IS_PROD) {
+      if (isHttps) {
+        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      }
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://manipaladmission.online; object-src 'none'; base-uri 'self'; form-action 'self'"
+      );
+    }
+
     if (req.path.startsWith('/api') || req.path.startsWith('/admin')) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     } else if (
@@ -1337,7 +1456,7 @@ async function startServer() {
   });
 
   app.use('/uploads/media', express.static(UPLOAD_ROOT, { maxAge: '7d' }));
-  app.get('/uploads/media/:filename', async (req, res, next) => {
+  app.get('/uploads/media/:filename', asyncHandler(async (req, res, next) => {
     const requestedName = String(req.params.filename || '').trim();
     if (!/^[a-z0-9._-]+$/i.test(requestedName)) {
       next();
@@ -1396,15 +1515,63 @@ async function startServer() {
     res.setHeader('Content-Type', match[1] === 'image/jpg' ? 'image/jpeg' : match[1]);
     res.setHeader('Cache-Control', 'public, max-age=604800');
     res.send(buf);
+  }));
+
+  // Instant Health Probe (non-blocking for Render startup checks)
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      status: 'healthy',
+      service: 'online-manipal-cms',
+      uptimeSec: Math.round((Date.now() - SERVER_STARTED_AT) / 1000),
+      timestamp: new Date().toISOString(),
+    });
   });
 
-  // Health
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'online-manipal-cms' });
-  });
+  // Database Health Probe (used by daily 8:00 AM IST monitoring & diagnostics; never leaks secrets)
+  app.get('/api/health/db', asyncHandler(async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const started = Date.now();
+    try {
+      const supa = getServerSupabaseClient();
+      const probe = Promise.all([
+        supa.from(SUPABASE_TABLE_NAME).select('id').limit(1),
+        supa.from('blog_posts').select('id').limit(1),
+      ]);
+      const timeout = new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('DB health probe timed out')), 4000)
+      );
+      const [leadsRes, blogsRes] = await Promise.race([probe, timeout]);
+      const latencyMs = Date.now() - started;
+      const reachable = !leadsRes.error && !blogsRes.error;
+      res.status(reachable ? 200 : 503).json({
+        ok: reachable,
+        db: {
+          configured: Boolean(SUPABASE_SERVICE_ROLE_KEY),
+          reachable,
+          latencyMs,
+        },
+      });
+    } catch {
+      res.status(503).json({
+        ok: false,
+        db: {
+          configured: Boolean(SUPABASE_SERVICE_ROLE_KEY),
+          reachable: false,
+          latencyMs: Date.now() - started,
+        },
+      });
+    }
+  }));
 
   // Public Supabase Leads Proxy (uses SUPABASE_SERVICE_ROLE_KEY if configured, else publishable key)
-  app.post('/api/leads', async (req, res) => {
+  app.post('/api/leads', asyncHandler(async (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkLeadRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many enquiries submitted. Please wait a few minutes and try again.' });
+      return;
+    }
     const schema = z.object({
       ref_id: z.string().trim().max(40).optional(),
       name: z.string().trim().min(2, 'Full name is required').max(140),
@@ -1544,12 +1711,12 @@ async function startServer() {
       error: fullErr.message || 'Unable to save enquiry to Supabase.',
       code: fullErr.code,
     });
-  });
+  }));
 
   // --------------------------------------------------------------------------
   // AUTH ROUTES (LOCKED TO SINGLE OWNER)
   // --------------------------------------------------------------------------
-  app.get('/api/auth/status', async (_req, res) => {
+  app.get('/api/auth/status', asyncHandler(async (_req, res) => {
     const db = readDb();
     await hydrateSingleAdminFromSupabase(db);
     res.json({
@@ -1557,7 +1724,7 @@ async function startServer() {
       ownerLocked: true,
       universityName: db.settings.universityName,
     });
-  });
+  }));
 
   app.post('/api/auth/setup', (_req, res) => {
     res.status(403).json({
@@ -1565,7 +1732,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/login', async (req, res) => {
+  app.post('/api/auth/login', asyncHandler(async (req, res) => {
     const ip = req.ip || 'unknown';
     if (!checkLoginRateLimit(ip)) {
       res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes.' });
@@ -1603,7 +1770,7 @@ async function startServer() {
       token,
       user: toPublicAdmin(user),
     });
-  });
+  }));
 
   app.post('/api/auth/logout', requireCsrfOnCookieMutations, (req, res) => {
     const resolved = resolveSessionAdmin(req);
@@ -1707,6 +1874,7 @@ async function startServer() {
   // --------------------------------------------------------------------------
   app.get('/api/public/settings', (_req, res) => {
     const db = readDb();
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({ settings: db.settings });
   });
 
@@ -1719,6 +1887,7 @@ async function startServer() {
         counts.set(b.categoryId, (counts.get(b.categoryId) ?? 0) + 1);
       }
     }
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       categories: db.categories.map((c) => ({
         ...c,
@@ -1763,6 +1932,7 @@ async function startServer() {
     const offset = (page - 1) * limit;
     const items = list.slice(offset, offset + limit);
 
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       blogs: items,
       pagination: { page, limit, total, totalPages },
@@ -1788,6 +1958,7 @@ async function startServer() {
       })
       .slice(0, 3);
 
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({ blog: post, related });
   });
 
@@ -1853,6 +2024,7 @@ async function startServer() {
       .join('\n')}\n</urlset>`;
 
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
     res.send(xml);
   });
 
@@ -1869,6 +2041,7 @@ async function startServer() {
       `Sitemap: ${origin}/sitemap.xml`,
     ].join('\n');
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
     res.send(txt);
   });
 
@@ -2420,7 +2593,13 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/media', async (req, res) => {
+  app.post('/api/admin/media', asyncHandler(async (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkUploadRateLimit(ip)) {
+      res.status(429).json({ error: 'Upload rate limit reached. Please wait a few minutes.' });
+      return;
+    }
+
     const schema = z.object({
       filename: z.string().trim().min(1).max(160),
       dataUrl: z.string().min(30),
@@ -2452,6 +2631,10 @@ async function startServer() {
       res.status(413).json({ error: 'Image must be smaller than 5 MB.' });
       return;
     }
+    if (!hasValidImageMagicBytes(buffer, mimeType)) {
+      res.status(400).json({ error: 'File contents do not match the declared image format.' });
+      return;
+    }
 
     const baseName = slugify(parsed.data.filename.replace(/\.[^.]+$/, '')) || 'image';
     const finalName = `${baseName}-${crypto.randomBytes(4).toString('hex')}${ext}`;
@@ -2479,7 +2662,7 @@ async function startServer() {
     const cloudSync = await syncMediaToSupabaseIfPermitted(asset);
     const { dataUrl: _omit, ...publicAsset } = asset;
     res.status(201).json({ asset: publicAsset, cloudSync });
-  });
+  }));
 
   app.delete('/api/admin/media/:id', requireRoles('super_admin', 'editor'), async (req, res) => {
     const db = readDb();
@@ -2656,7 +2839,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/admin/leads/:id', async (req, res) => {
+  app.patch('/api/admin/leads/:id', asyncHandler(async (req, res) => {
     const schema = z.object({
       status: z.enum(['new', 'contacted', 'qualified', 'enrolled', 'archived']),
     });
@@ -2681,9 +2864,9 @@ async function startServer() {
       return;
     }
     res.json({ ok: true });
-  });
+  }));
 
-  app.get('/api/admin/leads/export', async (_req, res) => {
+  app.get('/api/admin/leads/export', asyncHandler(async (_req, res) => {
     const supa = getServerSupabaseClient();
     const { data, error } = await supa
       .from(SUPABASE_TABLE_NAME)
@@ -2726,7 +2909,7 @@ async function startServer() {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="online-manipal-leads.csv"');
     res.send(csv);
-  });
+  }));
 
   // JSON 404 for unmatched API endpoints
   app.use('/api', (_req, res) => {
@@ -2796,8 +2979,32 @@ async function startServer() {
     });
   }
 
+  // Centralized JSON & Server Error Middleware (prevents stack trace exposure & JSON parse crashes)
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const errObj = err as { type?: string; status?: number; message?: string };
+    if (errObj?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+      res.status(413).json({ error: 'Request payload exceeds maximum allowed size.' });
+      return;
+    }
+    console.error(`[server-error] ${req.method} ${req.path}:`, err instanceof Error ? err.message : 'Unknown error');
+    if (req.path.startsWith('/api')) {
+      res.status(500).json({ error: 'Internal server error.' });
+      return;
+    }
+    res.status(500).send('Internal server error.');
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Online Manipal CMS & Web Server listening on http://0.0.0.0:${PORT}`);
+    // Non-blocking background cloud hydration so port binding and /api/health respond immediately
+    void (async () => {
+      await hydrateCmsFromSupabase();
+      await hydrateSingleAdminFromSupabase(readDb(), true);
+    })();
   });
 }
 

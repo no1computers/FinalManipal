@@ -1,0 +1,56 @@
+name: Daily Website Health & Security Monitor (8:00 AM IST)
+
+on:
+  schedule:
+    # 02:30 UTC == 08:00 AM IST (Asia/Kolkata, UTC+05:30) every day
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: 'Target website URL to audit'
+        required: false
+        default: 'https://manipaladmission.online'
+
+permissions:
+  contents: read
+
+jobs:
+  daily-health-audit:
+    name: Daily 8AM IST Site, API, DB, SSL & Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SITE_URL: ${{ github.event.inputs.site_url || vars.SITE_URL || 'https://manipaladmission.online' }}
+      MONITOR_REPORT_JSON: reports/site-monitor-report.json
+      MONITOR_REPORT_MD: reports/site-monitor-report.md
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (for static typecheck & dependency audit)
+        run: npm install --no-audit --no-fund
+
+      - name: Dependency Vulnerability Audit
+        run: npm audit --audit-level=high
+
+      - name: TypeScript & Production Build Verification
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Run Live Site, API, DB, SSL & Security Header Audit
+        run: node scripts/monitor-site.mjs
+
+      - name: Upload Diagnostic Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-site-monitor-report
+          path: reports/
+          retention-days: 30

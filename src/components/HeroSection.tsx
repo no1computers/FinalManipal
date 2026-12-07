@@ -158,6 +158,8 @@ export function HeroSection({ onApplyClick, onExploreCategory }: HeroSectionProp
               src={IMAGES.heroPortrait}
               alt="Online Manipal graduate professional in blue blazer"
               fallbackTitle="Online Manipal Learner"
+              width={535}
+              height={590}
               loading="eager"
               fetchPriority="high"
               className="w-full h-full object-cover object-[50%_20%] scale-[1.08] origin-[50%_18%]"
@@ -172,6 +174,8 @@ export function HeroSection({ onApplyClick, onExploreCategory }: HeroSectionProp
               src={IMAGES.heroPortrait}
               alt="Online Manipal graduate professional in blue blazer"
               fallbackTitle="Online Manipal Learner"
+              width={340}
+              height={310}
               loading="eager"
               fetchPriority="high"
               className="w-full h-full object-cover object-[50%_14%] scale-[1.06] origin-[50%_14%]"

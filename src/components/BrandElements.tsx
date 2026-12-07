@@ -16,6 +16,8 @@ export function ManipalLogo({ compact = false }: { compact?: boolean }) {
         <img
           src="/assets/aistudio/image_b7777927.png"
           alt="Manipal University Emblem"
+          width={48}
+          height={40}
           referrerPolicy="no-referrer"
           decoding="async"
           className="w-full h-full object-cover object-[50%_72%] scale-[1.08] mix-blend-multiply"

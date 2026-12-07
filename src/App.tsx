@@ -249,13 +249,18 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    refreshPublishedBlogs();
-  }, [refreshPublishedBlogs, currentPath]);
-
   const normalizedPath = currentPath.replace(/\/+$/, '') || '/';
   const isAdminRoute = normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
   const isHomeRoute = normalizedPath === '/';
+  const hasFetchedPublicBlogsRef = useRef(false);
+
+  useEffect(() => {
+    if (isAdminRoute) return;
+    if (!hasFetchedPublicBlogsRef.current || isHomeRoute) {
+      hasFetchedPublicBlogsRef.current = true;
+      refreshPublishedBlogs();
+    }
+  }, [refreshPublishedBlogs, isAdminRoute, isHomeRoute]);
   const isBlogsListRoute = normalizedPath === '/blogs';
   const isBlogCategoryRoute = normalizedPath.startsWith('/blogs/category/') && normalizedPath.length > '/blogs/category/'.length;
   const isBlogDetailRoute =

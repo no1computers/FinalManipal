@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: online-manipal-admissions
+    runtime: node
+    plan: starter
+    region: singapore
+    autoDeploy: true
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+      - key: APP_URL
+        value: https://manipaladmission.online
+      - key: VITE_SUPABASE_URL
+        value: https://alczjjbvtiepelkttarr.supabase.co
+      - key: SUPABASE_TABLE_NAME
+        value: leads
+      - key: VITE_SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_API_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
