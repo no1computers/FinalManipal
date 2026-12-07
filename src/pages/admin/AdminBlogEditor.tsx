@@ -46,9 +46,10 @@ interface AdminBlogEditorProps {
   blogId?: string;
   onNavigate: (path: string) => void;
   onBlogCreated?: (blogId: string) => void;
+  onBlogsMutated?: () => void;
 }
 
-export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated }: AdminBlogEditorProps) {
+export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMutated }: AdminBlogEditorProps) {
   const [categories, setCategories] = useState<BlogCategory[]>([]);
   const [authors, setAuthors] = useState<BlogAuthor[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
@@ -287,6 +288,9 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated }: AdminBlog
         });
       }
     };
+    reader.onerror = () => {
+      setNotice({ type: 'err', text: 'Could not read the selected image file.' });
+    };
     reader.readAsDataURL(file);
   };
 
@@ -443,9 +447,9 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated }: AdminBlog
         targetStatus === 'scheduled' && scheduledAt
           ? new Date(scheduledAt).toISOString()
           : null,
-      categoryId: categoryId || categories[0]?.id,
+      categoryId: categoryId || categories[0]?.id || '',
       tags: mergedTags,
-      authorId: authorId || authors[0]?.id,
+      authorId: authorId || authors[0]?.id || '',
       featuredImage: featuredImage.trim(),
       featuredImageAlt: featuredImageAlt.trim(),
       featuredImageTitle: featuredImageTitle.trim(),
@@ -477,10 +481,11 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated }: AdminBlog
       if (wasNew) {
         onBlogCreated?.(res.blog.id);
       }
+      onBlogsMutated?.();
       const baseText =
         res.blog.status === 'published'
-          ? `Published live at /blogs/${res.blog.slug}/`
-          : `Saved (${res.blog.status.replace('_', ' ')}) successfully.`;
+          ? `Published live at /blogs/${res.blog.slug}/ and auto-saved.`
+          : `Saved (${res.blog.status.replace('_', ' ')}) and auto-saved.`;
 
       setNotice({ type: 'ok', text: baseText });
     } catch (err) {

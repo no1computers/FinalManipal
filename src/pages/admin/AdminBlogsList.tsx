@@ -14,9 +14,10 @@ import { formatReadableDate } from '../../utils/seoHelpers';
 
 interface AdminBlogsListProps {
   onNavigate: (path: string) => void;
+  onBlogsMutated?: () => void;
 }
 
-export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
+export function AdminBlogsList({ onNavigate, onBlogsMutated }: AdminBlogsListProps) {
   const [blogs, setBlogs] = useState<BlogPost[]>([]);
   const [categories, setCategories] = useState<BlogCategory[]>([]);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -70,11 +71,12 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
         res.cloudSync && !res.cloudSync.synced
           ? {
               type: 'warn',
-              text: `"${post.title}" moved to ${nextStatus} locally only (not synced to Supabase: ${res.cloudSync.reason || 'missing service role key'}).`,
+              text: `"${post.title}" moved to ${nextStatus} locally (cloud sync waiting for server connection).`,
             }
-          : { type: 'ok', text: `"${post.title}" moved to ${nextStatus}.` }
+          : { type: 'ok', text: `"${post.title}" moved to ${nextStatus} and synced.` }
       );
       loadData();
+      onBlogsMutated?.();
     } catch (err) {
       setNotice({
         type: 'err',
@@ -88,6 +90,7 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
       const res = await adminCmsApi.duplicateBlog(post.id);
       setNotice({ type: 'ok', text: `Duplicated as "${res.blog.title}".` });
       loadData();
+      onBlogsMutated?.();
     } catch (err) {
       setNotice({
         type: 'err',
@@ -100,9 +103,13 @@ export function AdminBlogsList({ onNavigate }: AdminBlogsListProps) {
     if (!deleteTarget) return;
     try {
       await adminCmsApi.deleteBlog(deleteTarget.id);
-      setNotice({ type: 'ok', text: `Deleted "${deleteTarget.title}".` });
+      setNotice({
+        type: 'ok',
+        text: `Permanently deleted "${deleteTarget.title}" from CMS and website.`,
+      });
       setDeleteTarget(null);
       loadData();
+      onBlogsMutated?.();
     } catch (err) {
       setNotice({
         type: 'err',

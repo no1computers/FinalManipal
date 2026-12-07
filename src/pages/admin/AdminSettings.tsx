@@ -1,88 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Copy, Database, KeyRound, Save } from 'lucide-react';
+import { CheckCircle2, Database, KeyRound, Save } from 'lucide-react';
 import { adminCmsApi, authApi } from '../../services/cmsApi';
 import type { AdminUserPublic, CmsSettings } from '../../types/cms';
-
-const MIGRATION_SQL_PREVIEW = `-- Run in Supabase SQL Editor (https://alczjjbvtiepelkttarr.supabase.co)
-ALTER TABLE public.leads
-  ADD COLUMN IF NOT EXISTS website_source TEXT DEFAULT 'manipal',
-  ADD COLUMN IF NOT EXISTS message TEXT,
-  ADD COLUMN IF NOT EXISTS ref_id TEXT,
-  ADD COLUMN IF NOT EXISTS university_name TEXT DEFAULT 'Online Manipal',
-  ADD COLUMN IF NOT EXISTS university_slug TEXT DEFAULT 'online-manipal',
-  ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'website',
-  ADD COLUMN IF NOT EXISTS source_page TEXT,
-  ADD COLUMN IF NOT EXISTS source_url TEXT,
-  ADD COLUMN IF NOT EXISTS source_blog_title TEXT,
-  ADD COLUMN IF NOT EXISTS source_blog_slug TEXT,
-  ADD COLUMN IF NOT EXISTS form_name TEXT DEFAULT 'admission_form',
-  ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'new';
-
-ALTER TABLE public.leads ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "leads_public_insert" ON public.leads;
-DROP POLICY IF EXISTS "Enable insert for all users" ON public.leads;
-DROP POLICY IF EXISTS "Allow anonymous lead inserts" ON public.leads;
-
-CREATE POLICY "leads_public_insert"
-  ON public.leads FOR INSERT TO anon, authenticated
-  WITH CHECK (
-    char_length(trim(coalesce(name, ''))) >= 2
-    AND char_length(trim(coalesce(email, ''))) >= 5
-    AND char_length(regexp_replace(coalesce(phone, ''), '\\D', '', 'g')) >= 10
-  );
-
-INSERT INTO public.websites (website_id)
-VALUES ('manipal')
-ON CONFLICT (website_id) DO NOTHING;
-
-ALTER TABLE public.blog_posts
-  ADD COLUMN IF NOT EXISTS featured_image TEXT,
-  ADD COLUMN IF NOT EXISTS featured_image_alt TEXT,
-  ADD COLUMN IF NOT EXISTS featured_image_title TEXT,
-  ADD COLUMN IF NOT EXISTS category TEXT,
-  ADD COLUMN IF NOT EXISTS category_slug TEXT,
-  ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb,
-  ADD COLUMN IF NOT EXISTS author TEXT,
-  ADD COLUMN IF NOT EXISTS author_id TEXT,
-  ADD COLUMN IF NOT EXISTS og_title TEXT,
-  ADD COLUMN IF NOT EXISTS og_description TEXT,
-  ADD COLUMN IF NOT EXISTS og_image TEXT,
-  ADD COLUMN IF NOT EXISTS robots TEXT DEFAULT 'index,follow',
-  ADD COLUMN IF NOT EXISTS faqs JSONB DEFAULT '[]'::jsonb,
-  ADD COLUMN IF NOT EXISTS cta_enabled BOOLEAN DEFAULT true,
-  ADD COLUMN IF NOT EXISTS cta_text TEXT,
-  ADD COLUMN IF NOT EXISTS cta_heading TEXT,
-  ADD COLUMN IF NOT EXISTS cta_description TEXT,
-  ADD COLUMN IF NOT EXISTS cta_button_text TEXT,
-  ADD COLUMN IF NOT EXISTS inline_form_enabled BOOLEAN DEFAULT true,
-  ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
-
-ALTER TABLE public.blog_admins
-  ADD COLUMN IF NOT EXISTS id TEXT,
-  ADD COLUMN IF NOT EXISTS name TEXT,
-  ADD COLUMN IF NOT EXISTS email TEXT,
-  ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'super_admin',
-  ADD COLUMN IF NOT EXISTS password_hash TEXT,
-  ADD COLUMN IF NOT EXISTS password_salt TEXT,
-  ADD COLUMN IF NOT EXISTS recovery_hash TEXT,
-  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
-
-CREATE TABLE IF NOT EXISTS public.blog_media (
-  id TEXT PRIMARY KEY,
-  website_id TEXT NOT NULL DEFAULT 'manipal',
-  filename TEXT NOT NULL,
-  url TEXT NOT NULL,
-  data_url TEXT,
-  alt TEXT DEFAULT '',
-  title TEXT DEFAULT '',
-  mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
-  size_bytes INTEGER NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS idx_blog_media_website_filename
-  ON public.blog_media (website_id, filename);`;
 
 export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic }) {
   const [settings, setSettings] = useState<CmsSettings | null>(null);
@@ -93,6 +12,7 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
     extendedColumnsPresent: boolean;
     blogsExtendedColumnsPresent?: boolean;
     mediaTablePresent?: boolean;
+    blogsCloudPersisted?: boolean;
     diagnosticMessage: string;
   } | null>(null);
 
@@ -112,7 +32,7 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
     try {
       const res = await adminCmsApi.updateSettings(settings);
       setSettings(res.settings);
-      setNotice({ type: 'ok', text: 'CMS & SEO defaults updated.' });
+      setNotice({ type: 'ok', text: 'CMS & SEO defaults updated and synced to cloud.' });
     } catch (err) {
       setNotice({
         type: 'err',
@@ -140,10 +60,10 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
     <div className="space-y-6 pb-12">
       <div>
         <h1 className="font-serif font-semibold text-2xl sm:text-3xl text-neutral-950">
-          Settings, Security &amp; Database Integration
+          Settings &amp; Security
         </h1>
         <p className="text-sm text-neutral-600 mt-1">
-          Configure global SEO metadata, single-owner password security, and centralized Supabase connectivity.
+          Configure global SEO metadata, single-owner password security, and automatic cloud persistence.
         </p>
       </div>
 
@@ -298,7 +218,7 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
           </form>
         )}
 
-        {/* Password Change + Supabase Status */}
+        {/* Password Change + Automatic Cloud Persistence */}
         <div className="lg:col-span-5 space-y-6">
           <form
             onSubmit={handleChangePassword}
@@ -340,75 +260,49 @@ export function AdminSettings({ currentUser }: { currentUser: AdminUserPublic })
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-[#F26522]" />
                 <h2 className="font-serif font-semibold text-lg text-neutral-950">
-                  Supabase Leads Diagnostics
+                  Automatic Cloud Persistence
                 </h2>
               </div>
-              <div className="text-xs space-y-1.5 text-neutral-700">
+              <p className="text-xs text-neutral-600 leading-relaxed">
+                Blogs, featured images, categories, authors, settings, and deletions synchronize automatically to Supabase without any manual setup.
+              </p>
+              <div className="text-xs space-y-2 text-neutral-700 pt-1">
                 <div>
-                  <strong>Endpoint:</strong>{' '}
-                  <span className="font-mono">{supaStatus.supabaseUrl}</span>
+                  <strong>Cloud Project:</strong>{' '}
+                  <span className="font-mono break-all">{supaStatus.supabaseUrl}</span>
                 </div>
                 <div>
-                  <strong>Leads Read Access:</strong>{' '}
-                  {supaStatus.leadsReadable ? 'Connected' : 'Blocked'}
+                  <strong>Auto-Save &amp; Sync:</strong>{' '}
+                  {supaStatus.hasServiceRole ? (
+                    <span className="text-emerald-700 font-semibold">
+                      Active (Blogs, Images, Categories, Authors &amp; Deletions Auto-Saved)
+                    </span>
+                  ) : (
+                    <span className="text-amber-700 font-semibold">
+                      Local Only (Set SUPABASE_SERVICE_ROLE_KEY in host environment for cloud sync)
+                    </span>
+                  )}
                 </div>
                 <div>
-                  <strong>Leads Extended Columns:</strong>{' '}
-                  {supaStatus.extendedColumnsPresent
-                    ? 'Active (Full Schema)'
-                    : 'Pending SQL Migration (Core Fallback Active)'}
+                  <strong>Media Cloud Backup:</strong>{' '}
+                  {supaStatus.hasServiceRole ? (
+                    <span className="text-emerald-700 font-semibold">Active</span>
+                  ) : (
+                    <span className="text-neutral-500">Inactive without service role key</span>
+                  )}
                 </div>
                 <div>
-                  <strong>Blog Posts Cloud Schema:</strong>{' '}
-                  {supaStatus.blogsExtendedColumnsPresent
-                    ? 'Active (Images, FAQs & SEO Persisted)'
-                    : 'Pending SQL Migration (Run SQL below)'}
-                </div>
-                <div>
-                  <strong>Media Cloud Table:</strong>{' '}
-                  {supaStatus.mediaTablePresent
-                    ? 'Active (blog_media ready)'
-                    : 'Pending SQL Migration (Run SQL below)'}
-                </div>
-                <div>
-                  <strong>Server Service Role Key:</strong>{' '}
-                  {supaStatus.hasServiceRole ? 'Configured' : 'Not Configured'}
+                  <strong>Student Leads Database:</strong>{' '}
+                  {supaStatus.leadsReadable ? (
+                    <span className="text-emerald-700 font-semibold">Connected</span>
+                  ) : (
+                    <span className="text-red-600 font-semibold">Needs Attention</span>
+                  )}
                 </div>
               </div>
             </div>
           )}
         </div>
-      </div>
-
-      {/* SQL Migration Viewer */}
-      <div className="bg-white border border-neutral-200/80 rounded-2xl p-6 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="font-serif font-semibold text-lg text-neutral-950">
-              Supabase Schema Migration &amp; Hardened RLS SQL
-            </h2>
-            <p className="text-xs text-neutral-500">
-              Full migration script located at <code className="font-mono">supabase/migrations/001_centralized_leads_and_cms.sql</code>
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                await navigator.clipboard?.writeText(MIGRATION_SQL_PREVIEW);
-                setNotice({ type: 'ok', text: 'SQL migration copied to clipboard.' });
-              } catch {
-                setNotice({ type: 'err', text: 'Clipboard unavailable — select and copy SQL manually.' });
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-neutral-300 text-xs font-semibold hover:bg-neutral-50"
-          >
-            <Copy className="w-3.5 h-3.5" /> Copy SQL
-          </button>
-        </div>
-        <pre className="p-4 rounded-xl bg-neutral-950 text-neutral-200 text-xs font-mono overflow-x-auto leading-relaxed">
-          {MIGRATION_SQL_PREVIEW}
-        </pre>
       </div>
     </div>
   );

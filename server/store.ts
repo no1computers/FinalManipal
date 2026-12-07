@@ -32,6 +32,10 @@ export interface CmsDatabase {
   media: MediaAsset[];
   blogs: BlogPost[];
   settings: CmsSettings;
+  deletedBlogIds: string[];
+  deletedBlogSlugs: string[];
+  deletedMediaIds: string[];
+  seedInitialized: boolean;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -727,10 +731,28 @@ function createInitialSeed(): CmsDatabase {
     media,
     blogs,
     settings,
+    deletedBlogIds: [],
+    deletedBlogSlugs: [],
+    deletedMediaIds: [],
+    seedInitialized: false,
   };
 }
 
 let cachedDb: CmsDatabase | null = null;
+
+function sanitizeTombstoneList(list: unknown, lower = false): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const val = lower ? item.trim().toLowerCase() : item.trim();
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    out.push(val);
+  }
+  return out.slice(-500);
+}
 
 export function readDb(): CmsDatabase {
   if (cachedDb) {
@@ -747,6 +769,16 @@ export function readDb(): CmsDatabase {
     const raw = fs.readFileSync(STORE_PATH, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<CmsDatabase>;
     const seed = createInitialSeed();
+    const deletedBlogIds = sanitizeTombstoneList(parsed.deletedBlogIds);
+    const deletedBlogSlugs = sanitizeTombstoneList(parsed.deletedBlogSlugs, true);
+    const deletedMediaIds = sanitizeTombstoneList(parsed.deletedMediaIds);
+    const deletedIdSet = new Set(deletedBlogIds);
+    const deletedSlugSet = new Set(deletedBlogSlugs);
+    const deletedMediaSet = new Set(deletedMediaIds);
+
+    const rawBlogs = Array.isArray(parsed.blogs) ? parsed.blogs : seed.blogs;
+    const rawMedia = Array.isArray(parsed.media) ? parsed.media : seed.media;
+
     const safeDb: CmsDatabase = {
       admins: Array.isArray(parsed.admins) ? parsed.admins : seed.admins,
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
@@ -756,12 +788,18 @@ export function readDb(): CmsDatabase {
           : seed.categories,
       authors:
         Array.isArray(parsed.authors) && parsed.authors.length > 0 ? parsed.authors : seed.authors,
-      media: Array.isArray(parsed.media) ? parsed.media : seed.media,
-      blogs: Array.isArray(parsed.blogs) ? parsed.blogs : seed.blogs,
+      media: rawMedia.filter((m) => !deletedMediaSet.has(m.id)),
+      blogs: rawBlogs.filter(
+        (b) => !deletedIdSet.has(b.id) && !deletedSlugSet.has(String(b.slug || '').toLowerCase())
+      ),
       settings:
         parsed.settings && typeof parsed.settings === 'object'
           ? { ...seed.settings, ...parsed.settings }
           : seed.settings,
+      deletedBlogIds,
+      deletedBlogSlugs,
+      deletedMediaIds,
+      seedInitialized: Boolean(parsed.seedInitialized),
     };
     cachedDb = safeDb;
     ensureLockedOwnerAdmin(safeDb);

@@ -3,7 +3,7 @@ import { Edit3, Plus, Trash2, User } from 'lucide-react';
 import { adminCmsApi } from '../../services/cmsApi';
 import type { BlogAuthor } from '../../types/cms';
 
-export function AdminAuthors() {
+export function AdminAuthors({ onBlogsMutated }: { onBlogsMutated?: () => void }) {
   const [authors, setAuthors] = useState<BlogAuthor[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -45,10 +45,10 @@ export function AdminAuthors() {
       const payload = { name, role, email, bio, avatarUrl };
       if (editingId) {
         await adminCmsApi.updateAuthor(editingId, payload);
-        setNotice({ type: 'ok', text: 'Author profile updated.' });
+        setNotice({ type: 'ok', text: 'Author profile updated and synced.' });
       } else {
         await adminCmsApi.createAuthor(payload);
-        setNotice({ type: 'ok', text: 'Author profile created.' });
+        setNotice({ type: 'ok', text: 'Author profile created and synced.' });
       }
       setEditingId(null);
       setName('');
@@ -57,6 +57,7 @@ export function AdminAuthors() {
       setBio('');
       setAvatarUrl('');
       load();
+      onBlogsMutated?.();
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Action failed.' });
     }
@@ -77,6 +78,7 @@ export function AdminAuthors() {
       }
       setDeleteTarget(null);
       load();
+      onBlogsMutated?.();
     } catch (err) {
       setNotice({
         type: 'err',

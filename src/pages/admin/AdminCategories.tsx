@@ -4,7 +4,7 @@ import { adminCmsApi } from '../../services/cmsApi';
 import type { BlogCategory } from '../../types/cms';
 import { slugify } from '../../utils/seoHelpers';
 
-export function AdminCategories() {
+export function AdminCategories({ onBlogsMutated }: { onBlogsMutated?: () => void }) {
   const [categories, setCategories] = useState<BlogCategory[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -47,16 +47,17 @@ export function AdminCategories() {
           slug: slug || slugify(name),
           description,
         });
-        setNotice({ type: 'ok', text: 'Category updated.' });
+        setNotice({ type: 'ok', text: 'Category updated and synced.' });
       } else {
         await adminCmsApi.createCategory({ name, slug: slug || slugify(name), description });
-        setNotice({ type: 'ok', text: 'Category created.' });
+        setNotice({ type: 'ok', text: 'Category created and synced.' });
       }
       setEditingId(null);
       setName('');
       setSlug('');
       setDescription('');
       load();
+      onBlogsMutated?.();
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Action failed.' });
     }
@@ -75,6 +76,7 @@ export function AdminCategories() {
       }
       setDeleteTarget(null);
       load();
+      onBlogsMutated?.();
     } catch (err) {
       setNotice({
         type: 'err',

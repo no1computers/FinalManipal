@@ -481,6 +481,7 @@ interface SearchModalProps {
   onSelectSpecialization: (spec: SpecializationItem) => void;
   onSelectBlog: (slug: string) => void;
   liveBlogs?: BlogPost[];
+  blogsLoaded?: boolean;
 }
 
 export function SearchModal({
@@ -490,6 +491,7 @@ export function SearchModal({
   onSelectSpecialization,
   onSelectBlog,
   liveBlogs,
+  blogsLoaded,
 }: SearchModalProps) {
   const [query, setQuery] = useState('');
 
@@ -517,8 +519,9 @@ export function SearchModal({
     (s) => !q || s.title.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q)
   ).slice(0, 4);
 
-  const searchableBlogs =
-    liveBlogs && liveBlogs.length > 0
+  const searchableBlogs = blogsLoaded
+    ? (liveBlogs || []).map((b) => ({ id: b.id, slug: b.slug, title: b.title, category: b.categoryName }))
+    : liveBlogs && liveBlogs.length > 0
       ? liveBlogs.map((b) => ({ id: b.id, slug: b.slug, title: b.title, category: b.categoryName }))
       : BLOGS.map((b) => ({ id: b.id, slug: b.id, title: b.title, category: b.category }));
 

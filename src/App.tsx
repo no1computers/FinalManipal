@@ -40,6 +40,21 @@ function lazyWithRetry<T extends ComponentType<any>>(
         }
       }
     }
+    if (typeof window !== 'undefined') {
+      const msg = lastError instanceof Error ? lastError.message : String(lastError || '');
+      const isChunkLoadErr =
+        /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk/i.test(
+          msg
+        );
+      if (isChunkLoadErr) {
+        const lastReload = Number(window.sessionStorage.getItem('om_chunk_reload_at') || '0');
+        if (!Number.isFinite(lastReload) || Date.now() - lastReload > 15_000) {
+          window.sessionStorage.setItem('om_chunk_reload_at', String(Date.now()));
+          window.location.reload();
+          return new Promise<never>(() => {});
+        }
+      }
+    }
     throw lastError;
   });
 }
@@ -198,6 +213,7 @@ export default function App() {
   const [placementModalOpen, setPlacementModalOpen] = useState(false);
 
   const [publishedBlogs, setPublishedBlogs] = useState<BlogPost[]>(fallbackStaticBlogsToCms);
+  const [blogsLoadedFromServer, setBlogsLoadedFromServer] = useState(false);
 
   // Admin auth session state
   const [authChecked, setAuthChecked] = useState(false);
@@ -240,11 +256,10 @@ export default function App() {
 
   const refreshPublishedBlogs = useCallback(() => {
     publicCmsApi
-      .getBlogs({ limit: 12 })
+      .getBlogs({ limit: 20 })
       .then((res) => {
-        if (res.blogs.length > 0) {
-          setPublishedBlogs(res.blogs);
-        }
+        setPublishedBlogs(res.blogs);
+        setBlogsLoadedFromServer(true);
       })
       .catch(() => {});
   }, []);
@@ -253,10 +268,13 @@ export default function App() {
   const isAdminRoute = normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
   const isHomeRoute = normalizedPath === '/';
   const hasFetchedPublicBlogsRef = useRef(false);
+  const prevIsAdminRef = useRef(isAdminRoute);
 
   useEffect(() => {
+    const leftAdmin = prevIsAdminRef.current && !isAdminRoute;
+    prevIsAdminRef.current = isAdminRoute;
     if (isAdminRoute) return;
-    if (!hasFetchedPublicBlogsRef.current || isHomeRoute) {
+    if (!hasFetchedPublicBlogsRef.current || isHomeRoute || leftAdmin) {
       hasFetchedPublicBlogsRef.current = true;
       refreshPublishedBlogs();
     }
@@ -537,12 +555,15 @@ export default function App() {
             onLogout={handleLogout}
           >
             {activeSection === 'dashboard' && <AdminDashboard onNavigate={navigate} />}
-            {activeSection === 'blogs' && <AdminBlogsList onNavigate={navigate} />}
+            {activeSection === 'blogs' && (
+              <AdminBlogsList onNavigate={navigate} onBlogsMutated={refreshPublishedBlogs} />
+            )}
             {activeSection === 'editor' && (
               <AdminBlogEditor
                 key={editorInstanceKey}
                 blogId={editBlogId}
                 onNavigate={navigate}
+                onBlogsMutated={refreshPublishedBlogs}
                 onBlogCreated={(createdId) => {
                   justCreatedBlogIdRef.current = createdId;
                   const nextPath = `/admin/blog-editor/${createdId}`;
@@ -553,8 +574,12 @@ export default function App() {
                 }}
               />
             )}
-            {activeSection === 'categories' && <AdminCategories />}
-            {activeSection === 'authors' && <AdminAuthors />}
+            {activeSection === 'categories' && (
+              <AdminCategories onBlogsMutated={refreshPublishedBlogs} />
+            )}
+            {activeSection === 'authors' && (
+              <AdminAuthors onBlogsMutated={refreshPublishedBlogs} />
+            )}
             {activeSection === 'media' && <AdminMediaLibrary />}
             {activeSection === 'leads' && <AdminLeads />}
             {activeSection === 'settings' && <AdminSettings currentUser={adminUser} />}
@@ -753,6 +778,7 @@ export default function App() {
           onSelectSpecialization={handleSelectSpecialization}
           onSelectBlog={(slug) => navigate(`/blogs/${slug}/`)}
           liveBlogs={publishedBlogs}
+          blogsLoaded={blogsLoadedFromServer}
         />
       )}
 

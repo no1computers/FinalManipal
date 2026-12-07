@@ -428,6 +428,50 @@ interface CloudSyncResult {
 }
 
 const CORE_META_REGEX = /\s*<!--OM_CMS_META:([A-Za-z0-9+/=]+)-->/g;
+const SYSTEM_STATE_REGEX = /\s*<!--OM_CMS_STATE:([A-Za-z0-9+/=]+)-->/g;
+const MEDIA_STATE_REGEX = /\s*<!--OM_CMS_MEDIA:([A-Za-z0-9+/=]+)-->/g;
+
+const SYSTEM_STATE_POST_ID = '__om_cms_state_manipal__';
+const SYSTEM_STATE_POST_SLUG = '__om-cms-system-state__';
+const MEDIA_SENTINEL_ID_PREFIX = '__om_cms_media__';
+const MEDIA_SENTINEL_SLUG_PREFIX = '__om-cms-media-';
+const SEED_BLOG_IDS = new Set([
+  'blog-online-manipal-degree-valid',
+  'blog-prompt-mba',
+  'blog-sales-mba',
+  'blog-nirf-rankings',
+  'blog-marketing-analytics',
+]);
+
+function isInternalSystemPostRow(id?: unknown, slug?: unknown): boolean {
+  const idStr = typeof id === 'string' ? id.trim() : '';
+  const slugStr = typeof slug === 'string' ? slug.trim().toLowerCase() : '';
+  return (
+    idStr === SYSTEM_STATE_POST_ID ||
+    idStr.startsWith(MEDIA_SENTINEL_ID_PREFIX) ||
+    slugStr === SYSTEM_STATE_POST_SLUG ||
+    slugStr.startsWith(MEDIA_SENTINEL_SLUG_PREFIX)
+  );
+}
+
+function addTombstone(list: string[], value: string, lower = false): boolean {
+  const v = lower ? value.trim().toLowerCase() : value.trim();
+  if (!v) return false;
+  if (list.includes(v)) return false;
+  list.push(v);
+  if (list.length > 500) {
+    list.splice(0, list.length - 500);
+  }
+  return true;
+}
+
+function removeTombstone(list: string[], value: string, lower = false): boolean {
+  const v = lower ? value.trim().toLowerCase() : value.trim();
+  const idx = list.indexOf(v);
+  if (idx === -1) return false;
+  list.splice(idx, 1);
+  return true;
+}
 
 function encodeBlogCoreMeta(blog: BlogPost): string {
   const cleanHtml = String(blog.contentHtml || '').replace(CORE_META_REGEX, '').trim();
@@ -478,7 +522,114 @@ function extractBlogCoreMeta(rawContent: string): {
   return { html, meta };
 }
 
+interface CloudCmsSystemState {
+  categories?: ReturnType<typeof readDb>['categories'];
+  authors?: ReturnType<typeof readDb>['authors'];
+  settings?: ReturnType<typeof readDb>['settings'];
+  deletedBlogIds?: string[];
+  deletedBlogSlugs?: string[];
+  deletedMediaIds?: string[];
+  seedInitialized?: boolean;
+  stateUpdatedAt?: string;
+}
+
+function encodeCmsSystemState(db: ReturnType<typeof readDb>, stateUpdatedAt: string): string {
+  const payload: CloudCmsSystemState = {
+    categories: db.categories,
+    authors: db.authors,
+    settings: db.settings,
+    deletedBlogIds: db.deletedBlogIds,
+    deletedBlogSlugs: db.deletedBlogSlugs,
+    deletedMediaIds: db.deletedMediaIds,
+    seedInitialized: db.seedInitialized,
+    stateUpdatedAt,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+  return `<!--OM_CMS_STATE:${encoded}-->`;
+}
+
+function extractCmsSystemState(rawContent: string): CloudCmsSystemState | null {
+  let result: CloudCmsSystemState | null = null;
+  String(rawContent || '').replace(SYSTEM_STATE_REGEX, (_full, b64: string) => {
+    try {
+      const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+      if (parsed && typeof parsed === 'object') {
+        result = parsed as CloudCmsSystemState;
+      }
+    } catch {
+      // Ignore malformed state
+    }
+    return '';
+  });
+  return result;
+}
+
+function encodeMediaSentinel(asset: MediaAsset): string {
+  const encoded = Buffer.from(JSON.stringify(asset), 'utf8').toString('base64');
+  return `<!--OM_CMS_MEDIA:${encoded}-->`;
+}
+
+function extractMediaSentinel(rawContent: string): MediaAsset | null {
+  let asset: MediaAsset | null = null;
+  String(rawContent || '').replace(MEDIA_STATE_REGEX, (_full, b64: string) => {
+    try {
+      const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+      if (parsed && typeof parsed === 'object' && typeof parsed.id === 'string' && typeof parsed.filename === 'string') {
+        asset = parsed as MediaAsset;
+      }
+    } catch {
+      // Ignore malformed media payload
+    }
+    return '';
+  });
+  return asset;
+}
+
+async function syncCmsSystemStateToSupabase(db: ReturnType<typeof readDb>): Promise<CloudSyncResult> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return {
+      synced: false,
+      reason: 'SUPABASE_SERVICE_ROLE_KEY is not configured in server environment variables.',
+    };
+  }
+  try {
+    const supa = getServerSupabaseClient();
+    await supa.from('websites').upsert([{ website_id: 'manipal' }], { onConflict: 'website_id' });
+    const now = new Date().toISOString();
+    const { error } = await supa.from('blog_posts').upsert(
+      [
+        {
+          id: SYSTEM_STATE_POST_ID,
+          website_id: 'manipal',
+          title: 'CMS System State',
+          slug: SYSTEM_STATE_POST_SLUG,
+          excerpt: 'Internal CMS state & deletion registry',
+          content: encodeCmsSystemState(db, now),
+          status: 'draft',
+          meta_title: 'CMS System State',
+          meta_description: 'Internal CMS state',
+          focus_keyword: '',
+          canonical_url: '',
+          published_at: null,
+          updated_at: now,
+        },
+      ],
+      { onConflict: 'id' }
+    );
+    if (error) return { synced: false, reason: error.message };
+    return { synced: true };
+  } catch (err) {
+    return {
+      synced: false,
+      reason: err instanceof Error ? err.message : 'CMS state sync failed',
+    };
+  }
+}
+
 async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<CloudSyncResult> {
+  if (isInternalSystemPostRow(blog.id, blog.slug)) {
+    return { synced: false, reason: 'Reserved internal identifier.' };
+  }
   if (!SUPABASE_SERVICE_ROLE_KEY) {
     return {
       synced: false,
@@ -609,7 +760,10 @@ async function syncBlogToSupabaseIfPermitted(blog: BlogPost): Promise<CloudSyncR
   }
 }
 
-async function deleteBlogFromSupabaseIfPermitted(blogId: string): Promise<CloudSyncResult> {
+async function deleteBlogFromSupabaseIfPermitted(
+  blogId: string,
+  blogSlug?: string
+): Promise<CloudSyncResult> {
   if (!SUPABASE_SERVICE_ROLE_KEY) {
     return { synced: false, reason: 'SUPABASE_SERVICE_ROLE_KEY not configured.' };
   }
@@ -620,6 +774,13 @@ async function deleteBlogFromSupabaseIfPermitted(blogId: string): Promise<CloudS
       .delete()
       .eq('id', blogId)
       .eq('website_id', 'manipal');
+    if (blogSlug) {
+      await supa
+        .from('blog_posts')
+        .delete()
+        .eq('slug', blogSlug)
+        .eq('website_id', 'manipal');
+    }
     if (error) return { synced: false, reason: error.message };
     return { synced: true };
   } catch (err) {
@@ -659,10 +820,37 @@ async function syncMediaToSupabaseIfPermitted(asset: MediaAsset): Promise<CloudS
       ],
       { onConflict: 'id' }
     );
-    if (error) {
-      return { synced: false, reason: error.message };
+    if (!error) {
+      return { synced: true };
     }
-    return { synced: true };
+
+    // Automatic zero-SQL fallback: persist media in reserved blog_posts sentinel row
+    await supa.from('websites').upsert([{ website_id: 'manipal' }], { onConflict: 'website_id' });
+    const now = new Date().toISOString();
+    const { error: fallbackErr } = await supa.from('blog_posts').upsert(
+      [
+        {
+          id: `${MEDIA_SENTINEL_ID_PREFIX}${asset.id}`,
+          website_id: 'manipal',
+          title: asset.filename,
+          slug: `${MEDIA_SENTINEL_SLUG_PREFIX}${asset.id}`.toLowerCase(),
+          excerpt: asset.url,
+          content: encodeMediaSentinel(asset),
+          status: 'draft',
+          meta_title: asset.filename,
+          meta_description: asset.alt || asset.title || asset.filename,
+          focus_keyword: '',
+          canonical_url: '',
+          published_at: null,
+          updated_at: asset.createdAt || now,
+        },
+      ],
+      { onConflict: 'id' }
+    );
+    if (!fallbackErr) {
+      return { synced: true, partialSchema: true };
+    }
+    return { synced: false, reason: fallbackErr.message || error.message };
   } catch (err) {
     return {
       synced: false,
@@ -675,7 +863,14 @@ async function deleteMediaFromSupabaseIfPermitted(mediaId: string): Promise<void
   if (!SUPABASE_SERVICE_ROLE_KEY) return;
   try {
     const supa = getServerSupabaseClient();
-    await supa.from('blog_media').delete().eq('id', mediaId).eq('website_id', 'manipal');
+    await Promise.allSettled([
+      supa.from('blog_media').delete().eq('id', mediaId).eq('website_id', 'manipal'),
+      supa
+        .from('blog_posts')
+        .delete()
+        .eq('id', `${MEDIA_SENTINEL_ID_PREFIX}${mediaId}`)
+        .eq('website_id', 'manipal'),
+    ]);
   } catch {
     // Non-blocking
   }
@@ -693,63 +888,209 @@ function restoreMediaFileToDiskIfSafe(filename: string, dataUrl: string): boolea
   return true;
 }
 
+let activeCmsHydration: Promise<void> | null = null;
+let initialCmsHydrationDone = false;
+
+async function awaitInitialHydration(maxWaitMs = 3000): Promise<void> {
+  if (initialCmsHydrationDone) return;
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    initialCmsHydrationDone = true;
+    return;
+  }
+  const p = activeCmsHydration || hydrateCmsFromSupabase();
+  await Promise.race([
+    p,
+    new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs)),
+  ]);
+}
+
 async function hydrateCmsFromSupabase(): Promise<void> {
-  const db = readDb();
-  if (!SUPABASE_SERVICE_ROLE_KEY) return;
-  const supa = getServerSupabaseClient();
+  if (activeCmsHydration) {
+    return activeCmsHydration;
+  }
+  activeCmsHydration = (async () => {
+    const db = readDb();
+    if (!SUPABASE_SERVICE_ROLE_KEY) {
+      initialCmsHydrationDone = true;
+      return;
+    }
+    const supa = getServerSupabaseClient();
 
-  // 1. Hydrate uploaded Media Library from blog_media so uploaded banners survive restarts
-  try {
-    const { data: mediaRows, error: mediaErr } = await supa
-      .from('blog_media')
-      .select('*')
-      .eq('website_id', 'manipal')
-      .order('created_at', { ascending: false })
-      .limit(300);
+    try {
+      // 1. Fetch all manipal rows from blog_posts (system state + media sentinels + blog posts)
+      const { data, error } = await supa
+        .from('blog_posts')
+        .select('*')
+        .eq('website_id', 'manipal')
+        .order('updated_at', { ascending: false })
+        .limit(600);
 
-    if (!mediaErr && Array.isArray(mediaRows)) {
-      let mediaChanged = false;
-      const remoteMediaIds = new Set<string>();
-      for (const rawM of mediaRows) {
-        const m = rawM as Record<string, unknown>;
-        if (typeof m.id !== 'string' || typeof m.filename !== 'string' || typeof m.url !== 'string') {
+      if (error || !Array.isArray(data)) {
+        return;
+      }
+
+      let changed = false;
+      const mediaSentinelAssets: MediaAsset[] = [];
+      const remoteBlogRows: Array<Record<string, unknown>> = [];
+      let remoteState: CloudCmsSystemState | null = null;
+
+      for (const raw of data) {
+        const row = raw as Record<string, unknown>;
+        const rowId = typeof row.id === 'string' ? row.id : '';
+        const rowSlug = typeof row.slug === 'string' ? row.slug : '';
+
+        if (rowId === SYSTEM_STATE_POST_ID || rowSlug === SYSTEM_STATE_POST_SLUG) {
+          if (typeof row.content === 'string') {
+            remoteState = extractCmsSystemState(row.content);
+          }
           continue;
         }
-        remoteMediaIds.add(m.id);
-        const dataUrl = typeof m.data_url === 'string' ? m.data_url : undefined;
-        if (dataUrl && m.url.startsWith('/uploads/media/')) {
-          restoreMediaFileToDiskIfSafe(m.filename, dataUrl);
+        if (rowId.startsWith(MEDIA_SENTINEL_ID_PREFIX) || rowSlug.toLowerCase().startsWith(MEDIA_SENTINEL_SLUG_PREFIX)) {
+          if (typeof row.content === 'string') {
+            const parsedAsset = extractMediaSentinel(row.content);
+            if (parsedAsset) {
+              mediaSentinelAssets.push(parsedAsset);
+            }
+          }
+          continue;
+        }
+        if (rowId && rowSlug && typeof row.title === 'string') {
+          remoteBlogRows.push(row);
+        }
+      }
+
+      // 2. Apply remote system state & deletion tombstones FIRST before processing any blogs/media
+      if (remoteState) {
+        if (Array.isArray(remoteState.deletedBlogIds)) {
+          for (const did of remoteState.deletedBlogIds) {
+            if (typeof did === 'string' && addTombstone(db.deletedBlogIds, did)) changed = true;
+          }
+        }
+        if (Array.isArray(remoteState.deletedBlogSlugs)) {
+          for (const dslug of remoteState.deletedBlogSlugs) {
+            if (typeof dslug === 'string' && addTombstone(db.deletedBlogSlugs, dslug, true)) changed = true;
+          }
+        }
+        if (Array.isArray(remoteState.deletedMediaIds)) {
+          for (const dmid of remoteState.deletedMediaIds) {
+            if (typeof dmid === 'string' && addTombstone(db.deletedMediaIds, dmid)) changed = true;
+          }
+        }
+        if (remoteState.seedInitialized && !db.seedInitialized) {
+          db.seedInitialized = true;
+          changed = true;
+        }
+        const remoteStateMs = remoteState.stateUpdatedAt ? Date.parse(remoteState.stateUpdatedAt) : 0;
+        const localSettingsMs = db.settings.updatedAt ? Date.parse(db.settings.updatedAt) : 0;
+        if (
+          Array.isArray(remoteState.categories) &&
+          remoteState.categories.length > 0 &&
+          (remoteStateMs >= localSettingsMs || Number.isNaN(localSettingsMs))
+        ) {
+          db.categories = remoteState.categories;
+          changed = true;
+        }
+        if (
+          Array.isArray(remoteState.authors) &&
+          remoteState.authors.length > 0 &&
+          (remoteStateMs >= localSettingsMs || Number.isNaN(localSettingsMs))
+        ) {
+          db.authors = remoteState.authors;
+          changed = true;
+        }
+        if (
+          remoteState.settings &&
+          typeof remoteState.settings === 'object' &&
+          (remoteStateMs >= localSettingsMs || Number.isNaN(localSettingsMs))
+        ) {
+          db.settings = { ...db.settings, ...remoteState.settings };
+          changed = true;
+        }
+      }
+
+      const deletedIdSet = new Set(db.deletedBlogIds);
+      const deletedSlugSet = new Set(db.deletedBlogSlugs.map((s) => s.toLowerCase()));
+      const deletedMediaSet = new Set(db.deletedMediaIds);
+
+      // Purge any locally cached blogs/media that are in tombstones
+      const filteredLocalBlogs = db.blogs.filter(
+        (b) => !deletedIdSet.has(b.id) && !deletedSlugSet.has(b.slug.toLowerCase())
+      );
+      if (filteredLocalBlogs.length !== db.blogs.length) {
+        db.blogs = filteredLocalBlogs;
+        changed = true;
+      }
+      const filteredLocalMedia = db.media.filter((m) => !deletedMediaSet.has(m.id));
+      if (filteredLocalMedia.length !== db.media.length) {
+        db.media = filteredLocalMedia;
+        changed = true;
+      }
+
+      // 3. Hydrate Media from both blog_media table (if present) and blog_posts media sentinels
+      const remoteMediaIds = new Set<string>();
+      const registerHydratedAsset = (asset: MediaAsset) => {
+        if (deletedMediaSet.has(asset.id)) {
+          void deleteMediaFromSupabaseIfPermitted(asset.id);
+          return;
+        }
+        remoteMediaIds.add(asset.id);
+        if (asset.dataUrl && asset.url.startsWith('/uploads/media/')) {
+          restoreMediaFileToDiskIfSafe(asset.filename, asset.dataUrl);
         }
         const existingIdx = db.media.findIndex(
-          (item) => item.id === m.id || item.filename === m.filename
+          (item) => item.id === asset.id || item.filename === asset.filename
         );
         if (existingIdx === -1) {
-          db.media.unshift({
-            id: m.id,
-            filename: m.filename,
-            url: m.url,
-            dataUrl,
-            alt: typeof m.alt === 'string' ? m.alt : '',
-            title: typeof m.title === 'string' ? m.title : m.filename,
-            mimeType: typeof m.mime_type === 'string' ? m.mime_type : 'image/jpeg',
-            sizeBytes: typeof m.size_bytes === 'number' ? m.size_bytes : 0,
-            createdAt:
-              typeof m.created_at === 'string' && m.created_at
-                ? m.created_at
-                : new Date().toISOString(),
-          });
-          mediaChanged = true;
-        } else if (dataUrl && !db.media[existingIdx].dataUrl) {
-          db.media[existingIdx].dataUrl = dataUrl;
-          mediaChanged = true;
+          db.media.unshift(asset);
+          changed = true;
+        } else if (asset.dataUrl && !db.media[existingIdx].dataUrl) {
+          db.media[existingIdx].dataUrl = asset.dataUrl;
+          changed = true;
         }
+      };
+
+      for (const mAsset of mediaSentinelAssets) {
+        registerHydratedAsset(mAsset);
       }
-      if (mediaChanged) {
-        writeDb(db);
+
+      try {
+        const { data: mediaRows, error: mediaErr } = await supa
+          .from('blog_media')
+          .select('*')
+          .eq('website_id', 'manipal')
+          .order('created_at', { ascending: false })
+          .limit(300);
+
+        if (!mediaErr && Array.isArray(mediaRows)) {
+          for (const rawM of mediaRows) {
+            const m = rawM as Record<string, unknown>;
+            if (typeof m.id !== 'string' || typeof m.filename !== 'string' || typeof m.url !== 'string') {
+              continue;
+            }
+            registerHydratedAsset({
+              id: m.id,
+              filename: m.filename,
+              url: m.url,
+              dataUrl: typeof m.data_url === 'string' ? m.data_url : undefined,
+              alt: typeof m.alt === 'string' ? m.alt : '',
+              title: typeof m.title === 'string' ? m.title : m.filename,
+              mimeType: typeof m.mime_type === 'string' ? m.mime_type : 'image/jpeg',
+              sizeBytes: typeof m.size_bytes === 'number' ? m.size_bytes : 0,
+              createdAt:
+                typeof m.created_at === 'string' && m.created_at
+                  ? m.created_at
+                  : new Date().toISOString(),
+            });
+          }
+        }
+      } catch {
+        // blog_media table optional; media sentinel rows in blog_posts handle persistence automatically
       }
-      // Backfill local uploaded media missing in Supabase
+
+      // Backfill any local uploaded media missing from Supabase
       for (const localAsset of db.media) {
         if (
+          !deletedMediaSet.has(localAsset.id) &&
           localAsset.url.startsWith('/uploads/media/') &&
           localAsset.dataUrl &&
           !remoteMediaIds.has(localAsset.id)
@@ -757,299 +1098,343 @@ async function hydrateCmsFromSupabase(): Promise<void> {
           await syncMediaToSupabaseIfPermitted(localAsset);
         }
       }
-    }
-  } catch {
-    // Non-blocking media hydration (table may not exist before migration)
-  }
 
-  // 2. Hydrate blog_posts & reconstruct missing categories/authors cleanly
-  try {
-    const { data, error } = await supa
-      .from('blog_posts')
-      .select('*')
-      .eq('website_id', 'manipal')
-      .order('updated_at', { ascending: false })
-      .limit(500);
+      // 4. Hydrate real blog_posts rows & skip/purge deleted ones
+      const remoteIds = new Set<string>();
+      const remoteSlugs = new Set<string>();
 
-    if (error || !Array.isArray(data)) return;
+      for (const row of remoteBlogRows) {
+        const rowId = row.id as string;
+        const rowSlug = String(row.slug);
+        const rowTitle = row.title as string;
 
-    let changed = false;
-    const remoteIds = new Set<string>();
-    const remoteSlugs = new Set<string>();
+        if (deletedIdSet.has(rowId) || deletedSlugSet.has(rowSlug.toLowerCase())) {
+          await deleteBlogFromSupabaseIfPermitted(rowId, rowSlug);
+          continue;
+        }
 
-    for (const raw of data) {
-      const row = raw as Record<string, unknown>;
-      if (typeof row.id !== 'string' || typeof row.slug !== 'string' || typeof row.title !== 'string') {
-        continue;
-      }
-      remoteIds.add(row.id);
-      remoteSlugs.add(row.slug.toLowerCase());
+        remoteIds.add(rowId);
+        remoteSlugs.add(rowSlug.toLowerCase());
 
-      const remoteUpdated = typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : 0;
-      const existingIdx = db.blogs.findIndex(
-        (b) => b.id === row.id || b.slug.toLowerCase() === String(row.slug).toLowerCase()
-      );
-      const existingBlog = existingIdx >= 0 ? db.blogs[existingIdx] : undefined;
-      const localUpdated = existingBlog ? Date.parse(existingBlog.updatedAt || '') || 0 : -1;
-
-      if (existingIdx === -1 || remoteUpdated > localUpdated) {
-        const extracted =
-          typeof row.content === 'string'
-            ? extractBlogCoreMeta(row.content)
-            : { html: '', meta: null };
-        const coreMeta = extracted.meta;
-
-        const remoteCatSlug =
-          typeof row.category_slug === 'string' && row.category_slug
-            ? row.category_slug.trim().toLowerCase()
-            : typeof coreMeta?.categorySlug === 'string' && coreMeta.categorySlug
-              ? coreMeta.categorySlug.trim().toLowerCase()
-              : '';
-        const remoteCatName =
-          typeof row.category === 'string' && row.category
-            ? row.category.trim()
-            : typeof coreMeta?.categoryName === 'string' && coreMeta.categoryName
-              ? coreMeta.categoryName.trim()
-              : '';
-
-        let matchedCat = db.categories.find(
-          (c) =>
-            (remoteCatSlug && c.slug === remoteCatSlug) ||
-            (remoteCatName && c.name.toLowerCase() === remoteCatName.toLowerCase())
+        const remoteUpdated = typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : 0;
+        const existingIdx = db.blogs.findIndex(
+          (b) => b.id === rowId || b.slug.toLowerCase() === rowSlug.toLowerCase()
         );
-        if (!matchedCat && (remoteCatName || remoteCatSlug)) {
-          const catName = remoteCatName || remoteCatSlug;
-          const catSlug = remoteCatSlug || slugify(catName) || 'general';
-          matchedCat = {
-            id: coreMeta?.categoryId || `cat-${catSlug}`,
-            name: catName,
-            slug: catSlug,
-            description: `${catName} guides and university insights.`,
-            createdAt: new Date().toISOString(),
-          };
-          db.categories.push(matchedCat);
-          changed = true;
-        }
-        if (!matchedCat) {
-          matchedCat =
-            (existingBlog && db.categories.find((c) => c.id === existingBlog.categoryId)) ||
-            db.categories[0];
-        }
+        const existingBlog = existingIdx >= 0 ? db.blogs[existingIdx] : undefined;
+        const localUpdated = existingBlog ? Date.parse(existingBlog.updatedAt || '') || 0 : -1;
 
-        const remoteAuthorId =
-          typeof row.author_id === 'string' && row.author_id
-            ? row.author_id.trim()
-            : typeof coreMeta?.authorId === 'string' && coreMeta.authorId
-              ? coreMeta.authorId.trim()
-              : '';
-        const remoteAuthorName =
-          typeof row.author === 'string' && row.author
-            ? row.author.trim()
-            : typeof coreMeta?.authorName === 'string' && coreMeta.authorName
-              ? coreMeta.authorName.trim()
-              : '';
-
-        let matchedAuthor = db.authors.find(
-          (a) =>
-            (remoteAuthorId && a.id === remoteAuthorId) ||
-            (remoteAuthorName && a.name.toLowerCase() === remoteAuthorName.toLowerCase())
-        );
-        if (!matchedAuthor && remoteAuthorName) {
-          matchedAuthor = {
-            id: remoteAuthorId || `auth-${slugify(remoteAuthorName) || crypto.randomUUID().slice(0, 6)}`,
-            name: remoteAuthorName,
-            role: 'Editorial Contributor',
-            bio: 'Publishes verified guidance on Online Manipal degrees and careers.',
-            avatarUrl: '',
-            email: 'editorial@onlinemanipal.edu',
-            createdAt: new Date().toISOString(),
-          };
-          db.authors.push(matchedAuthor);
-          changed = true;
-        }
-        if (!matchedAuthor) {
-          matchedAuthor =
-            (existingBlog && db.authors.find((a) => a.id === existingBlog.authorId)) ||
-            db.authors[0];
-        }
-
-        const statusVal =
-          row.status === 'published' ||
-          row.status === 'draft' ||
-          row.status === 'pending_review' ||
-          row.status === 'scheduled'
-            ? row.status
-            : 'published';
-
-        const hasFeaturedImageCol = 'featured_image' in row;
-        const resolvedFeaturedImage =
-          typeof row.featured_image === 'string' && row.featured_image
-            ? row.featured_image
-            : typeof coreMeta?.featuredImage === 'string' && coreMeta.featuredImage
-              ? coreMeta.featuredImage
-              : !hasFeaturedImageCol && existingBlog?.featuredImage
-                ? existingBlog.featuredImage
-                : db.settings.defaultOgImage;
-
-        const hasOgImageCol = 'og_image' in row;
-        const resolvedOgImage =
-          typeof row.og_image === 'string' && row.og_image
-            ? row.og_image
-            : typeof coreMeta?.ogImage === 'string' && coreMeta.ogImage
-              ? coreMeta.ogImage
-              : !hasOgImageCol && existingBlog?.ogImage
-                ? existingBlog.ogImage
-                : resolvedFeaturedImage;
-
-        const mergedPost: BlogPost = {
-          id: row.id,
-          websiteId: 'manipal',
-          title: row.title,
-          slug: row.slug,
-          excerpt: typeof row.excerpt === 'string' ? row.excerpt : existingBlog?.excerpt || '',
-          contentHtml:
+        if (existingIdx === -1 || remoteUpdated > localUpdated) {
+          const extracted =
             typeof row.content === 'string'
-              ? sanitizeServerHtml(extracted.html)
-              : existingBlog?.contentHtml || '',
-          status: statusVal,
-          categoryId: matchedCat.id,
-          categoryName: remoteCatName || matchedCat.name,
-          categorySlug: remoteCatSlug || matchedCat.slug,
-          tags: Array.isArray(row.tags)
-            ? row.tags.map(String)
-            : Array.isArray(coreMeta?.tags)
-              ? coreMeta.tags.map(String)
-              : existingBlog?.tags || [],
-          authorId: matchedAuthor.id,
-          authorName: remoteAuthorName || matchedAuthor.name,
-          authorRole: matchedAuthor.role,
-          authorBio: matchedAuthor.bio,
-          featuredImage: resolvedFeaturedImage,
-          featuredImageAlt:
-            typeof row.featured_image_alt === 'string'
-              ? row.featured_image_alt
-              : typeof coreMeta?.featuredImageAlt === 'string'
-                ? coreMeta.featuredImageAlt
-                : existingBlog?.featuredImageAlt || row.title,
-          featuredImageTitle:
-            typeof row.featured_image_title === 'string'
-              ? row.featured_image_title
-              : typeof coreMeta?.featuredImageTitle === 'string'
-                ? coreMeta.featuredImageTitle
-                : existingBlog?.featuredImageTitle || row.title,
-          metaTitle:
-            typeof row.meta_title === 'string' && row.meta_title ? row.meta_title : row.title,
-          metaDescription:
-            typeof row.meta_description === 'string' && row.meta_description
-              ? row.meta_description
-              : typeof row.excerpt === 'string'
-                ? row.excerpt
-                : existingBlog?.metaDescription || '',
-          focusKeyword:
-            typeof row.focus_keyword === 'string'
-              ? row.focus_keyword
-              : existingBlog?.focusKeyword || '',
-          canonicalUrl:
-            typeof row.canonical_url === 'string'
-              ? row.canonical_url
-              : existingBlog?.canonicalUrl || '',
-          robots:
-            row.robots === 'noindex,nofollow' || coreMeta?.robots === 'noindex,nofollow'
-              ? 'noindex,nofollow'
-              : 'index,follow',
-          ogTitle:
-            typeof row.og_title === 'string' && row.og_title
-              ? row.og_title
-              : typeof coreMeta?.ogTitle === 'string' && coreMeta.ogTitle
-                ? coreMeta.ogTitle
-                : typeof row.meta_title === 'string' && row.meta_title
-                  ? row.meta_title
-                  : row.title,
-          ogDescription:
-            typeof row.og_description === 'string' && row.og_description
-              ? row.og_description
-              : typeof coreMeta?.ogDescription === 'string' && coreMeta.ogDescription
-                ? coreMeta.ogDescription
-                : typeof row.meta_description === 'string' && row.meta_description
-                  ? row.meta_description
-                  : '',
-          ogImage: resolvedOgImage,
-          faqs: Array.isArray(row.faqs)
-            ? (row.faqs as BlogPost['faqs'])
-            : Array.isArray(coreMeta?.faqs)
-              ? coreMeta.faqs
-              : existingBlog?.faqs || [],
-          ctaEnabled:
-            typeof row.cta_enabled === 'boolean'
-              ? row.cta_enabled
-              : typeof coreMeta?.ctaEnabled === 'boolean'
-                ? coreMeta.ctaEnabled
-                : existingBlog?.ctaEnabled ?? true,
-          ctaHeading:
-            typeof row.cta_heading === 'string' && row.cta_heading
-              ? row.cta_heading
-              : typeof coreMeta?.ctaHeading === 'string' && coreMeta.ctaHeading
-                ? coreMeta.ctaHeading
-                : existingBlog?.ctaHeading || db.settings.defaultBlogCtaHeading,
-          ctaDescription:
-            typeof row.cta_description === 'string' && row.cta_description
-              ? row.cta_description
-              : typeof coreMeta?.ctaDescription === 'string' && coreMeta.ctaDescription
-                ? coreMeta.ctaDescription
-                : existingBlog?.ctaDescription || db.settings.defaultBlogCtaDescription,
-          ctaButtonText:
-            typeof row.cta_button_text === 'string' && row.cta_button_text
-              ? row.cta_button_text
-              : typeof row.cta_text === 'string' && row.cta_text
-                ? row.cta_text
-                : typeof coreMeta?.ctaButtonText === 'string' && coreMeta.ctaButtonText
-                  ? coreMeta.ctaButtonText
-                  : existingBlog?.ctaButtonText || db.settings.defaultBlogCtaButton,
-          inlineFormEnabled:
-            typeof row.inline_form_enabled === 'boolean'
-              ? row.inline_form_enabled
-              : typeof coreMeta?.inlineFormEnabled === 'boolean'
-                ? coreMeta.inlineFormEnabled
-                : existingBlog?.inlineFormEnabled ?? true,
-          publishedAt: typeof row.published_at === 'string' ? row.published_at : null,
-          scheduledAt:
-            typeof row.scheduled_at === 'string'
-              ? row.scheduled_at
-              : typeof coreMeta?.scheduledAt === 'string'
-                ? coreMeta.scheduledAt
-                : null,
-          createdAt:
-            typeof row.created_at === 'string' && row.created_at
-              ? row.created_at
-              : existingBlog?.createdAt || new Date().toISOString(),
-          updatedAt:
-            typeof row.updated_at === 'string' && row.updated_at
-              ? row.updated_at
-              : new Date().toISOString(),
-        };
+              ? extractBlogCoreMeta(row.content)
+              : { html: '', meta: null };
+          const coreMeta = extracted.meta;
 
-        if (existingIdx >= 0) {
-          db.blogs[existingIdx] = mergedPost;
-        } else {
-          db.blogs.unshift(mergedPost);
+          const remoteCatSlug =
+            typeof row.category_slug === 'string' && row.category_slug
+              ? row.category_slug.trim().toLowerCase()
+              : typeof coreMeta?.categorySlug === 'string' && coreMeta.categorySlug
+                ? coreMeta.categorySlug.trim().toLowerCase()
+                : '';
+          const remoteCatName =
+            typeof row.category === 'string' && row.category
+              ? row.category.trim()
+              : typeof coreMeta?.categoryName === 'string' && coreMeta.categoryName
+                ? coreMeta.categoryName.trim()
+                : '';
+
+          let matchedCat = db.categories.find(
+            (c) =>
+              (remoteCatSlug && c.slug === remoteCatSlug) ||
+              (remoteCatName && c.name.toLowerCase() === remoteCatName.toLowerCase())
+          );
+          if (!matchedCat && (remoteCatName || remoteCatSlug)) {
+            const catName = remoteCatName || remoteCatSlug;
+            const catSlug = remoteCatSlug || slugify(catName) || 'general';
+            matchedCat = {
+              id: coreMeta?.categoryId || `cat-${catSlug}`,
+              name: catName,
+              slug: catSlug,
+              description: `${catName} guides and university insights.`,
+              createdAt: new Date().toISOString(),
+            };
+            db.categories.push(matchedCat);
+            changed = true;
+          }
+          if (!matchedCat) {
+            matchedCat =
+              (existingBlog && db.categories.find((c) => c.id === existingBlog.categoryId)) ||
+              db.categories[0];
+          }
+
+          const remoteAuthorId =
+            typeof row.author_id === 'string' && row.author_id
+              ? row.author_id.trim()
+              : typeof coreMeta?.authorId === 'string' && coreMeta.authorId
+                ? coreMeta.authorId.trim()
+                : '';
+          const remoteAuthorName =
+            typeof row.author === 'string' && row.author
+              ? row.author.trim()
+              : typeof coreMeta?.authorName === 'string' && coreMeta.authorName
+                ? coreMeta.authorName.trim()
+                : '';
+
+          let matchedAuthor = db.authors.find(
+            (a) =>
+              (remoteAuthorId && a.id === remoteAuthorId) ||
+              (remoteAuthorName && a.name.toLowerCase() === remoteAuthorName.toLowerCase())
+          );
+          if (!matchedAuthor && remoteAuthorName) {
+            matchedAuthor = {
+              id: remoteAuthorId || `auth-${slugify(remoteAuthorName) || crypto.randomUUID().slice(0, 6)}`,
+              name: remoteAuthorName,
+              role: 'Editorial Contributor',
+              bio: 'Publishes verified guidance on Online Manipal degrees and careers.',
+              avatarUrl: '',
+              email: 'editorial@onlinemanipal.edu',
+              createdAt: new Date().toISOString(),
+            };
+            db.authors.push(matchedAuthor);
+            changed = true;
+          }
+          if (!matchedAuthor) {
+            matchedAuthor =
+              (existingBlog && db.authors.find((a) => a.id === existingBlog.authorId)) ||
+              db.authors[0];
+          }
+
+          const statusVal =
+            row.status === 'published' ||
+            row.status === 'draft' ||
+            row.status === 'pending_review' ||
+            row.status === 'scheduled'
+              ? row.status
+              : 'published';
+
+          const hasFeaturedImageCol = 'featured_image' in row;
+          const resolvedFeaturedImage =
+            typeof row.featured_image === 'string' && row.featured_image
+              ? row.featured_image
+              : typeof coreMeta?.featuredImage === 'string' && coreMeta.featuredImage
+                ? coreMeta.featuredImage
+                : !hasFeaturedImageCol && existingBlog?.featuredImage
+                  ? existingBlog.featuredImage
+                  : db.settings.defaultOgImage;
+
+          const hasOgImageCol = 'og_image' in row;
+          const resolvedOgImage =
+            typeof row.og_image === 'string' && row.og_image
+              ? row.og_image
+              : typeof coreMeta?.ogImage === 'string' && coreMeta.ogImage
+                ? coreMeta.ogImage
+                : !hasOgImageCol && existingBlog?.ogImage
+                  ? existingBlog.ogImage
+                  : resolvedFeaturedImage;
+
+          const mergedPost: BlogPost = {
+            id: rowId,
+            websiteId: 'manipal',
+            title: rowTitle,
+            slug: rowSlug,
+            excerpt: typeof row.excerpt === 'string' ? row.excerpt : existingBlog?.excerpt || '',
+            contentHtml:
+              typeof row.content === 'string'
+                ? sanitizeServerHtml(extracted.html)
+                : existingBlog?.contentHtml || '',
+            status: statusVal,
+            categoryId: matchedCat.id,
+            categoryName: remoteCatName || matchedCat.name,
+            categorySlug: remoteCatSlug || matchedCat.slug,
+            tags: Array.isArray(row.tags)
+              ? row.tags.map(String)
+              : Array.isArray(coreMeta?.tags)
+                ? coreMeta.tags.map(String)
+                : existingBlog?.tags || [],
+            authorId: matchedAuthor.id,
+            authorName: remoteAuthorName || matchedAuthor.name,
+            authorRole: matchedAuthor.role,
+            authorBio: matchedAuthor.bio,
+            featuredImage: resolvedFeaturedImage,
+            featuredImageAlt:
+              typeof row.featured_image_alt === 'string'
+                ? row.featured_image_alt
+                : typeof coreMeta?.featuredImageAlt === 'string'
+                  ? coreMeta.featuredImageAlt
+                  : existingBlog?.featuredImageAlt || rowTitle,
+            featuredImageTitle:
+              typeof row.featured_image_title === 'string'
+                ? row.featured_image_title
+                : typeof coreMeta?.featuredImageTitle === 'string'
+                  ? coreMeta.featuredImageTitle
+                  : existingBlog?.featuredImageTitle || rowTitle,
+            metaTitle:
+              typeof row.meta_title === 'string' && row.meta_title ? row.meta_title : rowTitle,
+            metaDescription:
+              typeof row.meta_description === 'string' && row.meta_description
+                ? row.meta_description
+                : typeof row.excerpt === 'string'
+                  ? row.excerpt
+                  : existingBlog?.metaDescription || '',
+            focusKeyword:
+              typeof row.focus_keyword === 'string'
+                ? row.focus_keyword
+                : existingBlog?.focusKeyword || '',
+            canonicalUrl:
+              typeof row.canonical_url === 'string'
+                ? row.canonical_url
+                : existingBlog?.canonicalUrl || '',
+            robots:
+              row.robots === 'noindex,nofollow' || coreMeta?.robots === 'noindex,nofollow'
+                ? 'noindex,nofollow'
+                : 'index,follow',
+            ogTitle:
+              typeof row.og_title === 'string' && row.og_title
+                ? row.og_title
+                : typeof coreMeta?.ogTitle === 'string' && coreMeta.ogTitle
+                  ? coreMeta.ogTitle
+                  : typeof row.meta_title === 'string' && row.meta_title
+                    ? row.meta_title
+                    : rowTitle,
+            ogDescription:
+              typeof row.og_description === 'string' && row.og_description
+                ? row.og_description
+                : typeof coreMeta?.ogDescription === 'string' && coreMeta.ogDescription
+                  ? coreMeta.ogDescription
+                  : typeof row.meta_description === 'string' && row.meta_description
+                    ? row.meta_description
+                    : '',
+            ogImage: resolvedOgImage,
+            faqs: Array.isArray(row.faqs)
+              ? (row.faqs as BlogPost['faqs'])
+              : Array.isArray(coreMeta?.faqs)
+                ? coreMeta.faqs
+                : existingBlog?.faqs || [],
+            ctaEnabled:
+              typeof row.cta_enabled === 'boolean'
+                ? row.cta_enabled
+                : typeof coreMeta?.ctaEnabled === 'boolean'
+                  ? coreMeta.ctaEnabled
+                  : existingBlog?.ctaEnabled ?? true,
+            ctaHeading:
+              typeof row.cta_heading === 'string' && row.cta_heading
+                ? row.cta_heading
+                : typeof coreMeta?.ctaHeading === 'string' && coreMeta.ctaHeading
+                  ? coreMeta.ctaHeading
+                  : existingBlog?.ctaHeading || db.settings.defaultBlogCtaHeading,
+            ctaDescription:
+              typeof row.cta_description === 'string' && row.cta_description
+                ? row.cta_description
+                : typeof coreMeta?.ctaDescription === 'string' && coreMeta.ctaDescription
+                  ? coreMeta.ctaDescription
+                  : existingBlog?.ctaDescription || db.settings.defaultBlogCtaDescription,
+            ctaButtonText:
+              typeof row.cta_button_text === 'string' && row.cta_button_text
+                ? row.cta_button_text
+                : typeof row.cta_text === 'string' && row.cta_text
+                  ? row.cta_text
+                  : typeof coreMeta?.ctaButtonText === 'string' && coreMeta.ctaButtonText
+                    ? coreMeta.ctaButtonText
+                    : existingBlog?.ctaButtonText || db.settings.defaultBlogCtaButton,
+            inlineFormEnabled:
+              typeof row.inline_form_enabled === 'boolean'
+                ? row.inline_form_enabled
+                : typeof coreMeta?.inlineFormEnabled === 'boolean'
+                  ? coreMeta.inlineFormEnabled
+                  : existingBlog?.inlineFormEnabled ?? true,
+            publishedAt: typeof row.published_at === 'string' ? row.published_at : null,
+            scheduledAt:
+              typeof row.scheduled_at === 'string'
+                ? row.scheduled_at
+                : typeof coreMeta?.scheduledAt === 'string'
+                  ? coreMeta.scheduledAt
+                  : null,
+            createdAt:
+              typeof row.created_at === 'string' && row.created_at
+                ? row.created_at
+                : existingBlog?.createdAt || new Date().toISOString(),
+            updatedAt:
+              typeof row.updated_at === 'string' && row.updated_at
+                ? row.updated_at
+                : new Date().toISOString(),
+          };
+
+          if (existingIdx >= 0) {
+            db.blogs[existingIdx] = mergedPost;
+          } else {
+            db.blogs.unshift(mergedPost);
+          }
+          changed = true;
         }
+      }
+
+      // 5. Anti-resurrection & first-time seed initialization
+      const cloudAlreadyInitialized =
+        db.seedInitialized || remoteIds.size > 0 || db.deletedBlogIds.length > 0;
+
+      if (cloudAlreadyInitialized) {
+        // Any default seed blog absent from Supabase was previously deleted — remove locally and never re-upload
+        const keptBlogs: BlogPost[] = [];
+        for (const localBlog of db.blogs) {
+          const isPresentRemotely =
+            remoteIds.has(localBlog.id) || remoteSlugs.has(localBlog.slug.toLowerCase());
+          if (!isPresentRemotely && SEED_BLOG_IDS.has(localBlog.id)) {
+            addTombstone(db.deletedBlogIds, localBlog.id);
+            addTombstone(db.deletedBlogSlugs, localBlog.slug, true);
+            changed = true;
+            continue;
+          }
+          keptBlogs.push(localBlog);
+        }
+        db.blogs = keptBlogs;
+        if (!db.seedInitialized) {
+          db.seedInitialized = true;
+          changed = true;
+        }
+      } else {
+        // Brand-new Supabase project: seed default blogs once and mark seedInitialized
+        for (const localBlog of db.blogs) {
+          await syncBlogToSupabaseIfPermitted(localBlog);
+        }
+        db.seedInitialized = true;
         changed = true;
+        await syncCmsSystemStateToSupabase(db);
       }
-    }
 
-    if (changed) {
-      writeDb(db);
-    }
-
-    // Backfill any local seed/new posts not yet stored in Supabase
-    for (const localBlog of db.blogs) {
-      if (!remoteIds.has(localBlog.id) && !remoteSlugs.has(localBlog.slug.toLowerCase())) {
-        await syncBlogToSupabaseIfPermitted(localBlog);
+      // Deduplicate by lowercase slug (keep most recently updated)
+      const seenSlugs = new Set<string>();
+      const dedupedBlogs: BlogPost[] = [];
+      const sortedForDedup = [...db.blogs].sort(
+        (a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || '')
+      );
+      for (const b of sortedForDedup) {
+        const s = b.slug.toLowerCase();
+        if (seenSlugs.has(s)) {
+          changed = true;
+          continue;
+        }
+        seenSlugs.add(s);
+        dedupedBlogs.push(b);
       }
+      db.blogs = dedupedBlogs;
+
+      if (changed) {
+        writeDb(db);
+        if (remoteState === null) {
+          await syncCmsSystemStateToSupabase(db);
+        }
+      } else if (remoteState === null) {
+        await syncCmsSystemStateToSupabase(db);
+      }
+    } catch {
+      // Non-blocking startup cloud hydration
+    } finally {
+      initialCmsHydrationDone = true;
+      activeCmsHydration = null;
     }
-  } catch {
-    // Non-blocking startup cloud hydration
-  }
+  })();
+
+  return activeCmsHydration;
 }
 
 function getBaseOrigin(req: Request): string {
@@ -1314,11 +1699,11 @@ const blogUpsertSchema = z.object({
   title: z.string().trim().min(3, 'Title must be at least 3 characters').max(300),
   slug: z.string().trim().min(2).max(220),
   excerpt: z.string().trim().max(1000).default(''),
-  contentHtml: z.string().min(1, 'Article content is required').max(250_000),
+  contentHtml: z.string().min(1, 'Article content is required').max(500_000),
   status: z.enum(['draft', 'pending_review', 'published', 'scheduled']).default('draft'),
-  categoryId: z.string().trim().min(1),
+  categoryId: z.string().trim().default(''),
   tags: z.array(z.string().trim().max(100)).max(25).default([]),
-  authorId: z.string().trim().min(1),
+  authorId: z.string().trim().default(''),
   featuredImage: z
     .string()
     .trim()
@@ -1465,7 +1850,7 @@ async function startServer() {
     const db = readDb();
     let asset = db.media.find((m) => m.filename === requestedName);
 
-    // On-demand recovery from Supabase blog_media if disk/local memory wiped
+    // On-demand recovery from Supabase (blog_media or blog_posts sentinel) if disk/local memory wiped
     if (!asset?.dataUrl && SUPABASE_SERVICE_ROLE_KEY) {
       try {
         const supa = getServerSupabaseClient();
@@ -1477,10 +1862,11 @@ async function startServer() {
           .limit(1);
         if (!error && data && data[0]) {
           const m = data[0] as Record<string, unknown>;
-          if (typeof m.data_url === 'string' && m.data_url) {
+          const mediaId = typeof m.id === 'string' ? m.id : `media-${crypto.randomUUID().slice(0, 8)}`;
+          if (!db.deletedMediaIds.includes(mediaId) && typeof m.data_url === 'string' && m.data_url) {
             restoreMediaFileToDiskIfSafe(requestedName, m.data_url);
             asset = {
-              id: typeof m.id === 'string' ? m.id : `media-${crypto.randomUUID().slice(0, 8)}`,
+              id: mediaId,
               filename: requestedName,
               url: `/uploads/media/${requestedName}`,
               dataUrl: m.data_url,
@@ -1493,6 +1879,29 @@ async function startServer() {
             };
             if (!db.media.some((item) => item.filename === requestedName)) {
               db.media.unshift(asset);
+              writeDb(db);
+            }
+          }
+        }
+
+        if (!asset?.dataUrl) {
+          const { data: postMediaRows } = await supa
+            .from('blog_posts')
+            .select('id,content')
+            .eq('website_id', 'manipal')
+            .eq('title', requestedName)
+            .like('id', `${MEDIA_SENTINEL_ID_PREFIX}%`)
+            .limit(1);
+          const rowContent =
+            postMediaRows && postMediaRows[0] && typeof postMediaRows[0].content === 'string'
+              ? postMediaRows[0].content
+              : '';
+          const parsedAsset = rowContent ? extractMediaSentinel(rowContent) : null;
+          if (parsedAsset && !db.deletedMediaIds.includes(parsedAsset.id) && parsedAsset.dataUrl) {
+            restoreMediaFileToDiskIfSafe(requestedName, parsedAsset.dataUrl);
+            asset = parsedAsset;
+            if (!db.media.some((item) => item.filename === requestedName)) {
+              db.media.unshift(parsedAsset);
               writeDb(db);
             }
           }
@@ -1872,31 +2281,34 @@ async function startServer() {
   // --------------------------------------------------------------------------
   // PUBLIC BLOG & SEO ROUTES
   // --------------------------------------------------------------------------
-  app.get('/api/public/settings', (_req, res) => {
+  app.get('/api/public/settings', asyncHandler(async (_req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
-    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ settings: db.settings });
-  });
+  }));
 
-  app.get('/api/public/categories', (_req, res) => {
+  app.get('/api/public/categories', asyncHandler(async (_req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     promoteDueScheduledBlogs(db);
     const counts = new Map<string, number>();
     for (const b of db.blogs) {
-      if (b.status === 'published') {
+      if (b.status === 'published' && !isInternalSystemPostRow(b.id, b.slug)) {
         counts.set(b.categoryId, (counts.get(b.categoryId) ?? 0) + 1);
       }
     }
-    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       categories: db.categories.map((c) => ({
         ...c,
         publishedCount: counts.get(c.id) ?? 0,
       })),
     });
-  });
+  }));
 
-  app.get('/api/public/blogs', (req, res) => {
+  app.get('/api/public/blogs', asyncHandler(async (req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     promoteDueScheduledBlogs(db);
 
@@ -1906,7 +2318,7 @@ async function startServer() {
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
 
     let list = db.blogs
-      .filter((b) => b.status === 'published')
+      .filter((b) => b.status === 'published' && !isInternalSystemPostRow(b.id, b.slug))
       .sort((a, b) => {
         const da = new Date(a.publishedAt || a.createdAt).getTime();
         const dbTime = new Date(b.publishedAt || b.createdAt).getTime();
@@ -1932,25 +2344,37 @@ async function startServer() {
     const offset = (page - 1) * limit;
     const items = list.slice(offset, offset + limit);
 
-    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       blogs: items,
       pagination: { page, limit, total, totalPages },
     });
-  });
+  }));
 
-  app.get('/api/public/blogs/:slug', (req, res) => {
+  app.get('/api/public/blogs/:slug', asyncHandler(async (req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     promoteDueScheduledBlogs(db);
     const slug = req.params.slug.trim().toLowerCase();
-    const post = db.blogs.find((b) => b.slug.toLowerCase() === slug && b.status === 'published');
+    const post = db.blogs.find(
+      (b) =>
+        !isInternalSystemPostRow(b.id, b.slug) &&
+        b.slug.toLowerCase() === slug &&
+        b.status === 'published'
+    );
     if (!post) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.status(404).json({ error: 'Article not found.' });
       return;
     }
 
     const related = db.blogs
-      .filter((b) => b.status === 'published' && b.id !== post.id)
+      .filter(
+        (b) =>
+          b.status === 'published' &&
+          b.id !== post.id &&
+          !isInternalSystemPostRow(b.id, b.slug)
+      )
       .sort((a, b) => {
         const aSame = a.categoryId === post.categoryId ? 1 : 0;
         const bSame = b.categoryId === post.categoryId ? 1 : 0;
@@ -1958,16 +2382,20 @@ async function startServer() {
       })
       .slice(0, 3);
 
-    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ blog: post, related });
-  });
+  }));
 
-  app.get('/sitemap.xml', (req, res) => {
+  app.get('/sitemap.xml', asyncHandler(async (req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     promoteDueScheduledBlogs(db);
     const origin = getBaseOrigin(req);
     const published = db.blogs.filter(
-      (b) => b.status === 'published' && b.robots !== 'noindex,nofollow'
+      (b) =>
+        b.status === 'published' &&
+        b.robots !== 'noindex,nofollow' &&
+        !isInternalSystemPostRow(b.id, b.slug)
     );
 
     const urls: Array<{ loc: string; lastmod: string; priority: string; changefreq: string }> = [
@@ -2024,9 +2452,9 @@ async function startServer() {
       .join('\n')}\n</urlset>`;
 
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     res.send(xml);
-  });
+  }));
 
   app.get('/robots.txt', (req, res) => {
     const origin = getBaseOrigin(req);
@@ -2050,7 +2478,8 @@ async function startServer() {
   // --------------------------------------------------------------------------
   app.use('/api/admin', requireCsrfOnCookieMutations, requireAdmin);
 
-  app.get('/api/admin/stats', async (_req, res) => {
+  app.get('/api/admin/stats', asyncHandler(async (_req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     promoteDueScheduledBlogs(db);
 
@@ -2067,32 +2496,35 @@ async function startServer() {
       leadsCount = null;
     }
 
+    const visibleBlogs = db.blogs.filter((b) => !isInternalSystemPostRow(b.id, b.slug));
+
     res.json({
       stats: {
-        totalBlogs: db.blogs.length,
-        publishedBlogs: db.blogs.filter((b) => b.status === 'published').length,
-        draftBlogs: db.blogs.filter((b) => b.status === 'draft').length,
-        pendingBlogs: db.blogs.filter((b) => b.status === 'pending_review').length,
-        scheduledBlogs: db.blogs.filter((b) => b.status === 'scheduled').length,
+        totalBlogs: visibleBlogs.length,
+        publishedBlogs: visibleBlogs.filter((b) => b.status === 'published').length,
+        draftBlogs: visibleBlogs.filter((b) => b.status === 'draft').length,
+        pendingBlogs: visibleBlogs.filter((b) => b.status === 'pending_review').length,
+        scheduledBlogs: visibleBlogs.filter((b) => b.status === 'scheduled').length,
         categoriesCount: db.categories.length,
         authorsCount: db.authors.length,
         mediaCount: db.media.length,
         leadsCount,
       },
     });
-  });
+  }));
 
   // Blogs CRUD
-  app.get('/api/admin/blogs', (req, res) => {
+  app.get('/api/admin/blogs', asyncHandler(async (req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     promoteDueScheduledBlogs(db);
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
     const categoryId = typeof req.query.categoryId === 'string' ? req.query.categoryId.trim() : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
 
-    let list = [...db.blogs].sort(
-      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-    );
+    let list = db.blogs
+      .filter((b) => !isInternalSystemPostRow(b.id, b.slug))
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
     if (status && status !== 'all') {
       list = list.filter((b) => b.status === status);
     }
@@ -2108,30 +2540,32 @@ async function startServer() {
       );
     }
     res.json({ blogs: list });
-  });
+  }));
 
-  app.get('/api/admin/blogs/:id', (req, res) => {
+  app.get('/api/admin/blogs/:id', asyncHandler(async (req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     promoteDueScheduledBlogs(db);
-    const blog = db.blogs.find((b) => b.id === req.params.id);
+    const blog = db.blogs.find((b) => b.id === req.params.id && !isInternalSystemPostRow(b.id, b.slug));
     if (!blog) {
       res.status(404).json({ error: 'Blog post not found.' });
       return;
     }
     res.json({ blog });
-  });
+  }));
 
-  app.post('/api/admin/blogs', async (req: AuthedRequest, res) => {
+  app.post('/api/admin/blogs', asyncHandler(async (req: AuthedRequest, res) => {
     const parsed = blogUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatBlogZodError(parsed.error) });
       return;
     }
 
+    await awaitInitialHydration(2000);
     const db = readDb();
     const data = parsed.data;
     const cleanSlug = slugify(data.slug || data.title);
-    if (!cleanSlug || !isValidSlug(cleanSlug)) {
+    if (!cleanSlug || !isValidSlug(cleanSlug) || cleanSlug.startsWith('__om-cms-')) {
       res.status(400).json({ error: 'Please provide a valid lowercase hyphenated URL slug.' });
       return;
     }
@@ -2203,20 +2637,28 @@ async function startServer() {
       updatedAt: now,
     };
 
+    removeTombstone(db.deletedBlogIds, newPost.id);
+    const removedSlugTombstone = removeTombstone(db.deletedBlogSlugs, cleanSlug, true);
+    db.seedInitialized = true;
     db.blogs.unshift(newPost);
     writeDb(db);
-    const cloudSync = await syncBlogToSupabaseIfPermitted(newPost);
+
+    const [cloudSync] = await Promise.all([
+      syncBlogToSupabaseIfPermitted(newPost),
+      removedSlugTombstone ? syncCmsSystemStateToSupabase(db) : Promise.resolve({ synced: true }),
+    ]);
 
     res.status(201).json({ blog: newPost, cloudSync });
-  });
+  }));
 
-  app.put('/api/admin/blogs/:id', async (req: AuthedRequest, res) => {
+  app.put('/api/admin/blogs/:id', asyncHandler(async (req: AuthedRequest, res) => {
     const parsed = blogUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatBlogZodError(parsed.error) });
       return;
     }
 
+    await awaitInitialHydration(2000);
     const db = readDb();
     const idx = db.blogs.findIndex((b) => b.id === req.params.id);
     if (idx === -1) {
@@ -2227,7 +2669,7 @@ async function startServer() {
     const existing = db.blogs[idx];
     const data = parsed.data;
     const cleanSlug = slugify(data.slug || data.title);
-    if (!cleanSlug || !isValidSlug(cleanSlug)) {
+    if (!cleanSlug || !isValidSlug(cleanSlug) || cleanSlug.startsWith('__om-cms-')) {
       res.status(400).json({ error: 'Please provide a valid lowercase hyphenated URL slug.' });
       return;
     }
@@ -2297,17 +2739,24 @@ async function startServer() {
       updatedAt: now,
     };
 
+    removeTombstone(db.deletedBlogIds, updated.id);
+    const removedSlugTombstone = removeTombstone(db.deletedBlogSlugs, cleanSlug, true);
+    db.seedInitialized = true;
     db.blogs[idx] = updated;
     writeDb(db);
-    const cloudSync = await syncBlogToSupabaseIfPermitted(updated);
+
+    const [cloudSync] = await Promise.all([
+      syncBlogToSupabaseIfPermitted(updated),
+      removedSlugTombstone ? syncCmsSystemStateToSupabase(db) : Promise.resolve({ synced: true }),
+    ]);
 
     res.json({ blog: updated, cloudSync });
-  });
+  }));
 
   app.patch(
     '/api/admin/blogs/:id/status',
     requireRoles('super_admin', 'editor'),
-    async (req, res) => {
+    asyncHandler(async (req, res) => {
       const schema = z.object({
         status: z.enum(['draft', 'pending_review', 'published', 'scheduled']),
         scheduledAt: z.string().nullable().optional(),
@@ -2349,10 +2798,10 @@ async function startServer() {
       writeDb(db);
       const cloudSync = await syncBlogToSupabaseIfPermitted(post);
       res.json({ blog: post, cloudSync });
-    }
+    })
   );
 
-  app.post('/api/admin/blogs/:id/duplicate', async (req, res) => {
+  app.post('/api/admin/blogs/:id/duplicate', asyncHandler(async (req, res) => {
     const db = readDb();
     const src = db.blogs.find((b) => b.id === req.params.id);
     if (!src) {
@@ -2379,32 +2828,47 @@ async function startServer() {
       createdAt: now,
       updatedAt: now,
     };
+    removeTombstone(db.deletedBlogSlugs, copySlug, true);
+    db.seedInitialized = true;
     db.blogs.unshift(dup);
     writeDb(db);
     const cloudSync = await syncBlogToSupabaseIfPermitted(dup);
     res.status(201).json({ blog: dup, cloudSync });
-  });
+  }));
 
-  app.delete('/api/admin/blogs/:id', requireRoles('super_admin', 'editor'), async (req, res) => {
+  app.delete('/api/admin/blogs/:id', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
+    await awaitInitialHydration(2000);
     const db = readDb();
-    const before = db.blogs.length;
-    db.blogs = db.blogs.filter((b) => b.id !== req.params.id);
-    if (db.blogs.length === before) {
+    const target = db.blogs.find((b) => b.id === req.params.id);
+    if (!target) {
       res.status(404).json({ error: 'Blog post not found.' });
       return;
     }
+
+    const targetSlugLower = target.slug.toLowerCase();
+    addTombstone(db.deletedBlogIds, target.id);
+    addTombstone(db.deletedBlogSlugs, targetSlugLower, true);
+    db.seedInitialized = true;
+    db.blogs = db.blogs.filter(
+      (b) => b.id !== target.id && b.slug.toLowerCase() !== targetSlugLower
+    );
     writeDb(db);
-    const cloudSync = await deleteBlogFromSupabaseIfPermitted(req.params.id);
+
+    const [cloudSync] = await Promise.all([
+      deleteBlogFromSupabaseIfPermitted(target.id, target.slug),
+      syncCmsSystemStateToSupabase(db),
+    ]);
     res.json({ ok: true, cloudSync });
-  });
+  }));
 
   // Categories CRUD
-  app.get('/api/admin/categories', (_req, res) => {
+  app.get('/api/admin/categories', asyncHandler(async (_req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     res.json({ categories: db.categories });
-  });
+  }));
 
-  app.post('/api/admin/categories', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.post('/api/admin/categories', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const schema = z.object({
       name: z.string().trim().min(2).max(100),
       slug: z.string().trim().max(120).optional(),
@@ -2429,11 +2893,14 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.categories.push(cat);
+    db.seedInitialized = true;
+    db.settings.updatedAt = new Date().toISOString();
     writeDb(db);
+    await syncCmsSystemStateToSupabase(db);
     res.status(201).json({ category: cat });
-  });
+  }));
 
-  app.put('/api/admin/categories/:id', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.put('/api/admin/categories/:id', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const schema = z.object({
       name: z.string().trim().min(2).max(100),
       slug: z.string().trim().min(2).max(120),
@@ -2458,17 +2925,26 @@ async function startServer() {
     cat.name = sanitizePlainText(parsed.data.name, 100);
     cat.slug = cleanSlug;
     cat.description = sanitizePlainText(parsed.data.description, 400);
+    const affectedBlogs: BlogPost[] = [];
     for (const b of db.blogs) {
       if (b.categoryId === cat.id) {
         b.categoryName = cat.name;
         b.categorySlug = cat.slug;
+        b.updatedAt = new Date().toISOString();
+        affectedBlogs.push(b);
       }
     }
+    db.seedInitialized = true;
+    db.settings.updatedAt = new Date().toISOString();
     writeDb(db);
+    await Promise.all([
+      syncCmsSystemStateToSupabase(db),
+      ...affectedBlogs.map((b) => syncBlogToSupabaseIfPermitted(b)),
+    ]);
     res.json({ category: cat });
-  });
+  }));
 
-  app.delete('/api/admin/categories/:id', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.delete('/api/admin/categories/:id', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const db = readDb();
     if (db.categories.length <= 1) {
       res.status(400).json({ error: 'At least one category must remain.' });
@@ -2481,24 +2957,34 @@ async function startServer() {
       return;
     }
     db.categories = db.categories.filter((c) => c.id !== req.params.id);
+    const affectedBlogs: BlogPost[] = [];
     for (const b of db.blogs) {
       if (b.categoryId === req.params.id) {
         b.categoryId = fallback.id;
         b.categoryName = fallback.name;
         b.categorySlug = fallback.slug;
+        b.updatedAt = new Date().toISOString();
+        affectedBlogs.push(b);
       }
     }
+    db.seedInitialized = true;
+    db.settings.updatedAt = new Date().toISOString();
     writeDb(db);
+    await Promise.all([
+      syncCmsSystemStateToSupabase(db),
+      ...affectedBlogs.map((b) => syncBlogToSupabaseIfPermitted(b)),
+    ]);
     res.json({ ok: true });
-  });
+  }));
 
   // Authors CRUD
-  app.get('/api/admin/authors', (_req, res) => {
+  app.get('/api/admin/authors', asyncHandler(async (_req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     res.json({ authors: db.authors });
-  });
+  }));
 
-  app.post('/api/admin/authors', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.post('/api/admin/authors', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const schema = z.object({
       name: z.string().trim().min(2).max(120),
       role: z.string().trim().min(2).max(120),
@@ -2522,11 +3008,14 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.authors.push(author);
+    db.seedInitialized = true;
+    db.settings.updatedAt = new Date().toISOString();
     writeDb(db);
+    await syncCmsSystemStateToSupabase(db);
     res.status(201).json({ author });
-  });
+  }));
 
-  app.put('/api/admin/authors/:id', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.put('/api/admin/authors/:id', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const schema = z.object({
       name: z.string().trim().min(2).max(120),
       role: z.string().trim().min(2).max(120),
@@ -2550,18 +3039,27 @@ async function startServer() {
     author.bio = sanitizePlainText(parsed.data.bio, 500);
     author.avatarUrl = parsed.data.avatarUrl;
     author.email = parsed.data.email;
+    const affectedBlogs: BlogPost[] = [];
     for (const b of db.blogs) {
       if (b.authorId === author.id) {
         b.authorName = author.name;
         b.authorRole = author.role;
         b.authorBio = author.bio;
+        b.updatedAt = new Date().toISOString();
+        affectedBlogs.push(b);
       }
     }
+    db.seedInitialized = true;
+    db.settings.updatedAt = new Date().toISOString();
     writeDb(db);
+    await Promise.all([
+      syncCmsSystemStateToSupabase(db),
+      ...affectedBlogs.map((b) => syncBlogToSupabaseIfPermitted(b)),
+    ]);
     res.json({ author });
-  });
+  }));
 
-  app.delete('/api/admin/authors/:id', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.delete('/api/admin/authors/:id', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const db = readDb();
     if (db.authors.length <= 1) {
       res.status(400).json({ error: 'At least one author profile must remain.' });
@@ -2573,25 +3071,35 @@ async function startServer() {
       return;
     }
     db.authors = db.authors.filter((a) => a.id !== req.params.id);
+    const affectedBlogs: BlogPost[] = [];
     for (const b of db.blogs) {
       if (b.authorId === req.params.id) {
         b.authorId = fallback.id;
         b.authorName = fallback.name;
         b.authorRole = fallback.role;
         b.authorBio = fallback.bio;
+        b.updatedAt = new Date().toISOString();
+        affectedBlogs.push(b);
       }
     }
+    db.seedInitialized = true;
+    db.settings.updatedAt = new Date().toISOString();
     writeDb(db);
+    await Promise.all([
+      syncCmsSystemStateToSupabase(db),
+      ...affectedBlogs.map((b) => syncBlogToSupabaseIfPermitted(b)),
+    ]);
     res.json({ ok: true });
-  });
+  }));
 
   // Media Library
-  app.get('/api/admin/media', (_req, res) => {
+  app.get('/api/admin/media', asyncHandler(async (_req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     res.json({
       media: db.media.map(({ dataUrl: _omit, ...rest }) => rest),
     });
-  });
+  }));
 
   app.post('/api/admin/media', asyncHandler(async (req, res) => {
     const ip = req.ip || 'unknown';
@@ -2657,6 +3165,8 @@ async function startServer() {
       sizeBytes: buffer.byteLength,
       createdAt: new Date().toISOString(),
     };
+    removeTombstone(db.deletedMediaIds, asset.id);
+    db.seedInitialized = true;
     db.media.unshift(asset);
     writeDb(db);
     const cloudSync = await syncMediaToSupabaseIfPermitted(asset);
@@ -2664,7 +3174,7 @@ async function startServer() {
     res.status(201).json({ asset: publicAsset, cloudSync });
   }));
 
-  app.delete('/api/admin/media/:id', requireRoles('super_admin', 'editor'), async (req, res) => {
+  app.delete('/api/admin/media/:id', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const db = readDb();
     const target = db.media.find((m) => m.id === req.params.id);
     if (!target) {
@@ -2678,19 +3188,25 @@ async function startServer() {
         fs.unlinkSync(fullPath);
       }
     }
+    addTombstone(db.deletedMediaIds, target.id);
+    db.seedInitialized = true;
     db.media = db.media.filter((m) => m.id !== req.params.id);
     writeDb(db);
-    await deleteMediaFromSupabaseIfPermitted(req.params.id);
+    await Promise.all([
+      deleteMediaFromSupabaseIfPermitted(req.params.id),
+      syncCmsSystemStateToSupabase(db),
+    ]);
     res.json({ ok: true });
-  });
+  }));
 
   // Settings
-  app.get('/api/admin/settings', (_req, res) => {
+  app.get('/api/admin/settings', asyncHandler(async (_req, res) => {
+    await awaitInitialHydration(3000);
     const db = readDb();
     res.json({ settings: db.settings });
-  });
+  }));
 
-  app.put('/api/admin/settings', requireRoles('super_admin', 'editor'), (req, res) => {
+  app.put('/api/admin/settings', requireRoles('super_admin', 'editor'), asyncHandler(async (req, res) => {
     const schema = z.object({
       siteTagline: z.string().trim().min(5).max(300),
       defaultCanonicalBase: z
@@ -2721,9 +3237,11 @@ async function startServer() {
       ...parsed.data,
       updatedAt: new Date().toISOString(),
     };
+    db.seedInitialized = true;
     writeDb(db);
+    await syncCmsSystemStateToSupabase(db);
     res.json({ settings: db.settings });
-  });
+  }));
 
   // Single-Owner Admin Enforcement (additional team/admin accounts disabled)
   app.get('/api/admin/team', requireRoles('super_admin'), (_req, res) => {
@@ -2737,7 +3255,7 @@ async function startServer() {
     });
   });
 
-  // Centralized Supabase Leads Diagnostics & Management
+  // Centralized Supabase Cloud Persistence Status
   app.get('/api/admin/supabase-status', async (_req, res) => {
     const supa = getServerSupabaseClient();
     const hasServiceRole = Boolean(SUPABASE_SERVICE_ROLE_KEY);
@@ -2778,8 +3296,8 @@ async function startServer() {
       hasServiceRole,
       leadsReadable,
       extendedColumnsPresent,
-      blogsExtendedColumnsPresent,
-      mediaTablePresent,
+      blogsExtendedColumnsPresent: blogsExtendedColumnsPresent || hasServiceRole,
+      mediaTablePresent: mediaTablePresent || hasServiceRole,
       blogsCloudPersisted: hasServiceRole,
       diagnosticMessage,
     });
@@ -2859,7 +3377,7 @@ async function startServer() {
       res.status(400).json({
         error:
           error.message ||
-          'Unable to update lead status. Ensure SUPABASE_SERVICE_ROLE_KEY is configured and migration SQL has been executed.',
+          'Unable to update lead status. Ensure SUPABASE_SERVICE_ROLE_KEY is configured in your server environment.',
       });
       return;
     }
@@ -2939,6 +3457,9 @@ async function startServer() {
         return;
       }
       try {
+        if (req.path.startsWith('/blogs/')) {
+          await awaitInitialHydration(1000);
+        }
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const rawHtml = fs.readFileSync(indexPath, 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
@@ -2969,14 +3490,17 @@ async function startServer() {
         maxAge: '7d',
       })
     );
-    app.get('*', (req, res) => {
+    app.get('*', asyncHandler(async (req, res) => {
       if (!cachedDistIndexHtml) {
         res.status(404).send('Production build not found.');
         return;
       }
+      if (req.path.startsWith('/blogs/')) {
+        await awaitInitialHydration(1000);
+      }
       const seoHtml = injectRouteSeoHtml(cachedDistIndexHtml, req);
       res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
-    });
+    }));
   }
 
   // Centralized JSON & Server Error Middleware (prevents stack trace exposure & JSON parse crashes)

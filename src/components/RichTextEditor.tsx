@@ -139,13 +139,22 @@ function EditableHtmlChunk({
       range.collapse(false);
     }
 
-    // If cursor is inside an existing <a> link and user pastes a block, multiline text, or phrase, escape outside <a>
+    // If cursor is inside an existing <a> link and user pastes at the end of the link or pastes a block/multiline/phrase, escape outside <a>
     const enclosingAnchor =
       findEnclosingAnchor(range.startContainer, el) ||
       findEnclosingAnchor(range.endContainer, el);
     const hasBlockTags = /<(p|h[1-6]|ul|ol|li|blockquote|table|hr)\b/i.test(cleanedHtml);
     const plainLength = rawText.trim().length;
-    if (enclosingAnchor && (hasBlockTags || rawText.includes('\n') || plainLength >= 20)) {
+    const isAtAnchorEnd = Boolean(
+      enclosingAnchor &&
+        range.collapsed &&
+        range.endContainer.nodeType === Node.TEXT_NODE &&
+        range.endOffset >= (range.endContainer.textContent?.length ?? 0) &&
+        (!enclosingAnchor.lastChild ||
+          range.endContainer === enclosingAnchor.lastChild ||
+          enclosingAnchor.lastChild.contains(range.endContainer))
+    );
+    if (enclosingAnchor && (isAtAnchorEnd || hasBlockTags || rawText.includes('\n') || plainLength >= 15)) {
       range.setStartAfter(enclosingAnchor);
       range.collapse(true);
       const nextSib = enclosingAnchor.nextSibling;

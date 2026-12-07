@@ -87,8 +87,10 @@ export function AdminLayout({
 
   const SidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
-      <div className="h-16 px-4 border-b border-slate-200 flex items-center justify-between gap-2">
-        <ManipalLogo compact />
+      <div className="h-16 px-4 border-b border-slate-200 flex items-center justify-between gap-2 min-w-0">
+        <div className="min-w-0 flex items-center">
+          <ManipalLogo compact />
+        </div>
         <button
           type="button"
           onClick={() => setDrawerOpen(false)}
@@ -188,9 +190,15 @@ export function AdminLayout({
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">
-              {headerTitle}
-            </h1>
+            {isEditor ? (
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">
+                {headerTitle}
+              </h1>
+            ) : (
+              <div className="text-lg sm:text-xl font-bold text-slate-900 truncate">
+                {headerTitle}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
