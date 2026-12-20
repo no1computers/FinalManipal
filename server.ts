@@ -789,12 +789,186 @@ async function deleteBlogFromSupabaseIfPermitted(
   }
 }
 
+const SUPABASE_STORAGE_BUCKET = 'blog-images';
+const SUPABASE_STORAGE_PREFIX = 'manipal';
+
+function getMimeTypeFromFilename(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return 'image/jpeg';
+}
+
+function getPublicStorageUrl(filename: string): string {
+  return `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_STORAGE_BUCKET}/${SUPABASE_STORAGE_PREFIX}/${filename}`;
+}
+
+async function uploadBufferToSupabaseStorage(
+  filename: string,
+  buffer: Buffer,
+  mimeType: string
+): Promise<{ ok: boolean; url?: string; reason?: string }> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return { ok: false, reason: 'SUPABASE_SERVICE_ROLE_KEY not configured.' };
+  }
+  if (!/^[a-z0-9._-]+$/i.test(filename)) {
+    return { ok: false, reason: 'Invalid storage filename.' };
+  }
+  try {
+    const supa = getServerSupabaseClient();
+    const objectPath = `${SUPABASE_STORAGE_PREFIX}/${filename}`;
+    const { error } = await supa.storage
+      .from(SUPABASE_STORAGE_BUCKET)
+      .upload(objectPath, buffer, {
+        contentType: mimeType,
+        cacheControl: '31536000',
+        upsert: true,
+      });
+    if (error) {
+      return { ok: false, reason: error.message };
+    }
+    return { ok: true, url: getPublicStorageUrl(filename) };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : 'Supabase Storage upload failed',
+    };
+  }
+}
+
+async function deleteFromSupabaseStorage(filename: string): Promise<void> {
+  if (!SUPABASE_SERVICE_ROLE_KEY || !/^[a-z0-9._-]+$/i.test(filename)) return;
+  try {
+    const supa = getServerSupabaseClient();
+    await supa.storage
+      .from(SUPABASE_STORAGE_BUCKET)
+      .remove([`${SUPABASE_STORAGE_PREFIX}/${filename}`]);
+  } catch {
+    // Non-blocking storage cleanup
+  }
+}
+
+let activeStorageMigration: Promise<void> | null = null;
+
+function migrateLocalImagesToSupabaseStorageInBackground(): void {
+  if (!SUPABASE_SERVICE_ROLE_KEY || activeStorageMigration) return;
+  activeStorageMigration = (async () => {
+    try {
+      const db = readDb();
+      const uploadedUrlByFilename = new Map<string, string>();
+      const aistudioRoot = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
+
+      const ensureUploadedFromLocalUrl = async (localUrl: string): Promise<string | null> => {
+        if (!localUrl) return null;
+        if (localUrl.startsWith(`${SUPABASE_URL}/storage/v1/object/public/`)) {
+          return localUrl;
+        }
+        let diskPath = '';
+        let filename = '';
+        if (localUrl.startsWith('/uploads/media/')) {
+          filename = localUrl.slice('/uploads/media/'.length).split('?')[0];
+          if (!/^[a-z0-9._-]+$/i.test(filename)) return null;
+          diskPath = path.resolve(UPLOAD_ROOT, filename);
+          if (!diskPath.startsWith(UPLOAD_ROOT + path.sep)) return null;
+        } else if (localUrl === '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png') {
+          filename = 'Online_Manipal_UGC_Approval_Guide_d749a9dc.png';
+          diskPath = path.resolve(aistudioRoot, filename);
+          if (!diskPath.startsWith(aistudioRoot + path.sep)) return null;
+        } else {
+          return null;
+        }
+
+        const cached = uploadedUrlByFilename.get(filename);
+        if (cached) return cached;
+
+        if (!fs.existsSync(diskPath)) return null;
+        const buf = fs.readFileSync(diskPath);
+        const up = await uploadBufferToSupabaseStorage(
+          filename,
+          buf,
+          getMimeTypeFromFilename(filename)
+        );
+        if (up.ok && up.url) {
+          uploadedUrlByFilename.set(filename, up.url);
+          return up.url;
+        }
+        return null;
+      };
+
+      let dbChanged = false;
+      const updatedBlogs: BlogPost[] = [];
+
+      // 1. Migrate active blog featuredImage & ogImage URLs to permanent Supabase Storage CDN
+      for (const blog of db.blogs) {
+        if (isInternalSystemPostRow(blog.id, blog.slug)) continue;
+        let blogChanged = false;
+        const nextFeatured = await ensureUploadedFromLocalUrl(blog.featuredImage);
+        if (nextFeatured && nextFeatured !== blog.featuredImage) {
+          blog.featuredImage = nextFeatured;
+          blogChanged = true;
+        }
+        if (
+          !blog.ogImage ||
+          blog.ogImage.startsWith('/src/assets/images/') ||
+          blog.ogImage.startsWith('/uploads/media/') ||
+          blog.ogImage === '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png'
+        ) {
+          const nextOg =
+            blog.ogImage && blog.ogImage.startsWith('/uploads/media/')
+              ? await ensureUploadedFromLocalUrl(blog.ogImage)
+              : nextFeatured || blog.featuredImage;
+          if (nextOg && nextOg !== blog.ogImage) {
+            blog.ogImage = nextOg;
+            blogChanged = true;
+          }
+        }
+        if (blogChanged) {
+          blog.updatedAt = new Date().toISOString();
+          updatedBlogs.push(blog);
+          dbChanged = true;
+        }
+      }
+
+      // 2. Migrate uploaded media library items so every asset lives permanently on Supabase Storage CDN
+      for (const asset of db.media) {
+        if (
+          asset.url.startsWith('/uploads/media/') ||
+          asset.url === '/assets/aistudio/Online_Manipal_UGC_Approval_Guide_d749a9dc.png'
+        ) {
+          const cdnUrl = await ensureUploadedFromLocalUrl(asset.url);
+          if (cdnUrl && cdnUrl !== asset.url) {
+            asset.url = cdnUrl;
+            asset.dataUrl = undefined;
+            dbChanged = true;
+          }
+        }
+      }
+
+      if (dbChanged) {
+        writeDb(db);
+        await Promise.all([
+          ...updatedBlogs.map((b) => syncBlogToSupabaseIfPermitted(b)),
+          syncCmsSystemStateToSupabase(db),
+        ]);
+      }
+    } catch {
+      // Non-blocking storage migration
+    } finally {
+      activeStorageMigration = null;
+    }
+  })();
+}
+
 async function syncMediaToSupabaseIfPermitted(asset: MediaAsset): Promise<CloudSyncResult> {
   if (!SUPABASE_SERVICE_ROLE_KEY) {
     return {
       synced: false,
       reason: 'SUPABASE_SERVICE_ROLE_KEY is not configured in server environment variables.',
     };
+  }
+  if (asset.url.startsWith(`${SUPABASE_URL}/storage/v1/object/public/`)) {
+    return { synced: true };
   }
   if (!asset.dataUrl) {
     return { synced: false, reason: 'Asset binary data exceeds inline cloud backup limit.' };
@@ -894,19 +1068,198 @@ function restoreMediaFileToDiskIfSafe(filename: string, dataUrl: string): boolea
 }
 
 let activeCmsHydration: Promise<void> | null = null;
+let activeMediaHydration: Promise<void> | null = null;
 let initialCmsHydrationDone = false;
 
 async function awaitInitialHydration(maxWaitMs = 3000): Promise<void> {
   if (initialCmsHydrationDone) return;
-  if (!SUPABASE_SERVICE_ROLE_KEY) {
-    initialCmsHydrationDone = true;
-    return;
-  }
   const p = activeCmsHydration || hydrateCmsFromSupabase();
   await Promise.race([
     p,
     new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs)),
   ]);
+}
+
+function hydrateMediaSentinelsInBackground(): void {
+  if (!SUPABASE_SERVICE_ROLE_KEY || activeMediaHydration) return;
+  activeMediaHydration = (async () => {
+    try {
+      const supa = getServerSupabaseClient();
+      const db = readDb();
+      const deletedMediaSet = new Set(db.deletedMediaIds);
+      const remoteMediaIds = new Set<string>();
+      let changed = false;
+
+      const registerHydratedAsset = (asset: MediaAsset) => {
+        if (deletedMediaSet.has(asset.id)) {
+          void deleteMediaFromSupabaseIfPermitted(asset.id);
+          return;
+        }
+        remoteMediaIds.add(asset.id);
+        let fileOnDisk = false;
+        if (asset.url.startsWith('/uploads/media/') && /^[a-z0-9._-]+$/i.test(asset.filename)) {
+          const diskPath = path.resolve(UPLOAD_ROOT, asset.filename);
+          fileOnDisk = diskPath.startsWith(UPLOAD_ROOT + path.sep) && fs.existsSync(diskPath);
+          if (!fileOnDisk && asset.dataUrl) {
+            fileOnDisk = restoreMediaFileToDiskIfSafe(asset.filename, asset.dataUrl);
+          }
+        }
+        const existingIdx = db.media.findIndex(
+          (item) => item.id === asset.id || item.filename === asset.filename
+        );
+        // Avoid storing redundant multi-MB base64 dataUrl in cms-store.json when file is safely on disk
+        const compactAsset: MediaAsset = fileOnDisk
+          ? { ...asset, dataUrl: undefined }
+          : asset;
+        if (existingIdx === -1) {
+          db.media.unshift(compactAsset);
+          changed = true;
+        } else if (fileOnDisk && db.media[existingIdx].dataUrl) {
+          db.media[existingIdx].dataUrl = undefined;
+          changed = true;
+        } else if (!fileOnDisk && asset.dataUrl && !db.media[existingIdx].dataUrl) {
+          db.media[existingIdx].dataUrl = asset.dataUrl;
+          changed = true;
+        }
+      };
+
+      // 1. Lightweight metadata-only scan of media sentinels (never downloads ~27MB unnecessarily)
+      const { data: metaRows } = await supa
+        .from('blog_posts')
+        .select('id,slug,title,excerpt,updated_at')
+        .eq('website_id', 'manipal')
+        .like('slug', `${MEDIA_SENTINEL_SLUG_PREFIX}%`)
+        .order('updated_at', { ascending: false })
+        .limit(300);
+
+      if (Array.isArray(metaRows)) {
+        for (const rawMeta of metaRows) {
+          const m = rawMeta as Record<string, unknown>;
+          const mSlug = typeof m.slug === 'string' ? m.slug : '';
+          const mFilename = typeof m.title === 'string' ? m.title : '';
+          const mUrl = typeof m.excerpt === 'string' ? m.excerpt : '';
+          const mId = mSlug.toLowerCase().startsWith(MEDIA_SENTINEL_SLUG_PREFIX)
+            ? mSlug.slice(MEDIA_SENTINEL_SLUG_PREFIX.length)
+            : '';
+          if (!mFilename || !/^[a-z0-9._-]+$/i.test(mFilename)) continue;
+          const diskPath = path.resolve(UPLOAD_ROOT, mFilename);
+          const existsOnDisk =
+            diskPath.startsWith(UPLOAD_ROOT + path.sep) && fs.existsSync(diskPath);
+          if (mId && deletedMediaSet.has(mId)) {
+            void deleteMediaFromSupabaseIfPermitted(mId);
+            continue;
+          }
+          if (existsOnDisk) {
+            if (mId) remoteMediaIds.add(mId);
+            const existingIdx = db.media.findIndex(
+              (item) => (mId && item.id === mId) || item.filename === mFilename
+            );
+            if (existingIdx === -1) {
+              const stat = fs.statSync(diskPath);
+              db.media.unshift({
+                id: mId || `media-${crypto.createHash('sha1').update(mFilename).digest('hex').slice(0, 8)}`,
+                filename: mFilename,
+                url: mUrl.startsWith('/uploads/media/') ? mUrl : `/uploads/media/${mFilename}`,
+                alt: mFilename.replace(/\.[^.]+$/, '').replace(/-/g, ' '),
+                title: mFilename,
+                mimeType: mFilename.toLowerCase().endsWith('.png')
+                  ? 'image/png'
+                  : mFilename.toLowerCase().endsWith('.webp')
+                    ? 'image/webp'
+                    : mFilename.toLowerCase().endsWith('.gif')
+                      ? 'image/gif'
+                      : 'image/jpeg',
+                sizeBytes: stat.size,
+                createdAt:
+                  typeof m.updated_at === 'string' && m.updated_at
+                    ? m.updated_at
+                    : new Date().toISOString(),
+              });
+              changed = true;
+            } else if (db.media[existingIdx].dataUrl) {
+              db.media[existingIdx].dataUrl = undefined;
+              changed = true;
+            }
+            continue;
+          }
+
+          // File missing on disk — fetch this single sentinel payload and restore it
+          const { data: fullRows } = await supa
+            .from('blog_posts')
+            .select('id,content')
+            .eq('id', m.id)
+            .eq('website_id', 'manipal')
+            .limit(1);
+          const rowContent =
+            fullRows && fullRows[0] && typeof fullRows[0].content === 'string'
+              ? fullRows[0].content
+              : '';
+          const parsedAsset = rowContent ? extractMediaSentinel(rowContent) : null;
+          if (parsedAsset) {
+            registerHydratedAsset(parsedAsset);
+          }
+        }
+      }
+
+      // 2. Check optional blog_media table
+      try {
+        const { data: mediaRows, error: mediaErr } = await supa
+          .from('blog_media')
+          .select('*')
+          .eq('website_id', 'manipal')
+          .order('created_at', { ascending: false })
+          .limit(300);
+
+        if (!mediaErr && Array.isArray(mediaRows)) {
+          for (const rawM of mediaRows) {
+            const m = rawM as Record<string, unknown>;
+            if (typeof m.id !== 'string' || typeof m.filename !== 'string' || typeof m.url !== 'string') {
+              continue;
+            }
+            registerHydratedAsset({
+              id: m.id,
+              filename: m.filename,
+              url: m.url,
+              dataUrl: typeof m.data_url === 'string' ? m.data_url : undefined,
+              alt: typeof m.alt === 'string' ? m.alt : '',
+              title: typeof m.title === 'string' ? m.title : m.filename,
+              mimeType: typeof m.mime_type === 'string' ? m.mime_type : 'image/jpeg',
+              sizeBytes: typeof m.size_bytes === 'number' ? m.size_bytes : 0,
+              createdAt:
+                typeof m.created_at === 'string' && m.created_at
+                  ? m.created_at
+                  : new Date().toISOString(),
+            });
+          }
+        }
+      } catch {
+        // blog_media table optional; media sentinel rows handle persistence automatically
+      }
+
+      // 3. Backfill any local uploaded media missing from Supabase
+      for (const localAsset of db.media) {
+        if (
+          !deletedMediaSet.has(localAsset.id) &&
+          localAsset.url.startsWith('/uploads/media/') &&
+          localAsset.dataUrl &&
+          !remoteMediaIds.has(localAsset.id)
+        ) {
+          await syncMediaToSupabaseIfPermitted(localAsset);
+        }
+      }
+
+      if (changed) {
+        writeDb(db);
+      }
+
+      // After local media files exist on disk, migrate them permanently to Supabase Storage CDN
+      migrateLocalImagesToSupabaseStorageInBackground();
+    } catch {
+      // Non-blocking background media recovery
+    } finally {
+      activeMediaHydration = null;
+    }
+  })();
 }
 
 async function hydrateCmsFromSupabase(): Promise<void> {
@@ -915,27 +1268,28 @@ async function hydrateCmsFromSupabase(): Promise<void> {
   }
   activeCmsHydration = (async () => {
     const db = readDb();
-    if (!SUPABASE_SERVICE_ROLE_KEY) {
-      initialCmsHydrationDone = true;
-      return;
-    }
+    const hasServiceRole = Boolean(SUPABASE_SERVICE_ROLE_KEY);
     const supa = getServerSupabaseClient();
 
     try {
-      // 1. Fetch all manipal rows from blog_posts (system state + media sentinels + blog posts)
-      const { data, error } = await supa
+      // 1. FAST query: fetch system state + real blog_posts rows, excluding heavy base64 media sentinels
+      let query = supa
         .from('blog_posts')
         .select('*')
         .eq('website_id', 'manipal')
+        .not('slug', 'like', `${MEDIA_SENTINEL_SLUG_PREFIX}%`)
         .order('updated_at', { ascending: false })
         .limit(600);
+      if (!hasServiceRole) {
+        query = query.eq('status', 'published');
+      }
+      const { data, error } = await query;
 
       if (error || !Array.isArray(data)) {
         return;
       }
 
       let changed = false;
-      const mediaSentinelAssets: MediaAsset[] = [];
       const remoteBlogRows: Array<Record<string, unknown>> = [];
       let remoteState: CloudCmsSystemState | null = null;
 
@@ -958,12 +1312,6 @@ async function hydrateCmsFromSupabase(): Promise<void> {
           rowId.startsWith(MEDIA_SENTINEL_ID_PREFIX) ||
           rowSlug.toLowerCase().startsWith(MEDIA_SENTINEL_SLUG_PREFIX)
         ) {
-          if (typeof row.content === 'string') {
-            const parsedAsset = extractMediaSentinel(row.content);
-            if (parsedAsset) {
-              mediaSentinelAssets.push(parsedAsset);
-            }
-          }
           continue;
         }
         if (rowId && rowSlug && typeof row.title === 'string') {
@@ -1038,78 +1386,7 @@ async function hydrateCmsFromSupabase(): Promise<void> {
         changed = true;
       }
 
-      // 3. Hydrate Media from both blog_media table (if present) and blog_posts media sentinels
-      const remoteMediaIds = new Set<string>();
-      const registerHydratedAsset = (asset: MediaAsset) => {
-        if (deletedMediaSet.has(asset.id)) {
-          void deleteMediaFromSupabaseIfPermitted(asset.id);
-          return;
-        }
-        remoteMediaIds.add(asset.id);
-        if (asset.dataUrl && asset.url.startsWith('/uploads/media/')) {
-          restoreMediaFileToDiskIfSafe(asset.filename, asset.dataUrl);
-        }
-        const existingIdx = db.media.findIndex(
-          (item) => item.id === asset.id || item.filename === asset.filename
-        );
-        if (existingIdx === -1) {
-          db.media.unshift(asset);
-          changed = true;
-        } else if (asset.dataUrl && !db.media[existingIdx].dataUrl) {
-          db.media[existingIdx].dataUrl = asset.dataUrl;
-          changed = true;
-        }
-      };
-
-      for (const mAsset of mediaSentinelAssets) {
-        registerHydratedAsset(mAsset);
-      }
-
-      try {
-        const { data: mediaRows, error: mediaErr } = await supa
-          .from('blog_media')
-          .select('*')
-          .eq('website_id', 'manipal')
-          .order('created_at', { ascending: false })
-          .limit(300);
-
-        if (!mediaErr && Array.isArray(mediaRows)) {
-          for (const rawM of mediaRows) {
-            const m = rawM as Record<string, unknown>;
-            if (typeof m.id !== 'string' || typeof m.filename !== 'string' || typeof m.url !== 'string') {
-              continue;
-            }
-            registerHydratedAsset({
-              id: m.id,
-              filename: m.filename,
-              url: m.url,
-              dataUrl: typeof m.data_url === 'string' ? m.data_url : undefined,
-              alt: typeof m.alt === 'string' ? m.alt : '',
-              title: typeof m.title === 'string' ? m.title : m.filename,
-              mimeType: typeof m.mime_type === 'string' ? m.mime_type : 'image/jpeg',
-              sizeBytes: typeof m.size_bytes === 'number' ? m.size_bytes : 0,
-              createdAt:
-                typeof m.created_at === 'string' && m.created_at
-                  ? m.created_at
-                  : new Date().toISOString(),
-            });
-          }
-        }
-      } catch {
-        // blog_media table optional; media sentinel rows in blog_posts handle persistence automatically
-      }
-
-      // Backfill any local uploaded media missing from Supabase
-      for (const localAsset of db.media) {
-        if (
-          !deletedMediaSet.has(localAsset.id) &&
-          localAsset.url.startsWith('/uploads/media/') &&
-          localAsset.dataUrl &&
-          !remoteMediaIds.has(localAsset.id)
-        ) {
-          await syncMediaToSupabaseIfPermitted(localAsset);
-        }
-      }
+      // 3. Real media sentinel hydration runs lazily in background (non-blocking)
 
       // 4. Hydrate real blog_posts rows & skip/purge deleted ones
       const remoteIds = new Set<string>();
@@ -1247,12 +1524,18 @@ async function hydrateCmsFromSupabase(): Promise<void> {
                   ? coreMeta.featuredImage
                   : existingBlog?.featuredImage || db.settings.defaultOgImage;
 
-          const resolvedOgImage =
+          const rawOgImage =
             typeof row.og_image === 'string' && row.og_image
               ? row.og_image
               : typeof coreMeta?.ogImage === 'string' && coreMeta.ogImage
                 ? coreMeta.ogImage
-                : existingBlog?.ogImage || resolvedFeaturedImage;
+                : existingBlog?.ogImage || '';
+          const isStaleStockOg =
+            rawOgImage.startsWith('/src/assets/images/') &&
+            (resolvedFeaturedImage.startsWith('/uploads/media/') ||
+              resolvedFeaturedImage.startsWith('/assets/aistudio/'));
+          const resolvedOgImage =
+            !rawOgImage || isStaleStockOg ? resolvedFeaturedImage : rawOgImage;
 
           const mergedPost: BlogPost = {
             id: resolvedId,
@@ -1392,63 +1675,65 @@ async function hydrateCmsFromSupabase(): Promise<void> {
         }
       }
 
-      // 5. Anti-resurrection & first-time seed initialization
-      const hasCloudSeedEvidence =
-        Boolean(remoteState?.seedInitialized) ||
-        (remoteState?.deletedBlogIds?.length ?? 0) > 0 ||
-        (remoteState === null && db.deletedBlogIds.length > 0 && db.blogs.length > 0);
-      const cloudAlreadyInitialized = remoteIds.size > 0 || hasCloudSeedEvidence;
+      // 5. Anti-resurrection & first-time seed initialization (write actions require service role key)
+      if (hasServiceRole) {
+        const hasCloudSeedEvidence =
+          Boolean(remoteState?.seedInitialized) ||
+          (remoteState?.deletedBlogIds?.length ?? 0) > 0 ||
+          (remoteState === null && db.deletedBlogIds.length > 0 && db.blogs.length > 0);
+        const cloudAlreadyInitialized = remoteIds.size > 0 || hasCloudSeedEvidence;
 
-      if (cloudAlreadyInitialized) {
-        // Any default seed blog absent from Supabase was previously deleted — remove locally and never re-upload
-        const keptBlogs: BlogPost[] = [];
-        for (const localBlog of db.blogs) {
-          const isPresentRemotely =
-            remoteIds.has(localBlog.id) ||
-            remoteIds.has(toSupabasePostUuid(localBlog.id)) ||
-            remoteSlugs.has(localBlog.slug.toLowerCase());
-          if (!isPresentRemotely && SEED_BLOG_IDS.has(localBlog.id)) {
-            addTombstone(db.deletedBlogIds, localBlog.id);
-            addTombstone(db.deletedBlogSlugs, localBlog.slug, true);
+        if (cloudAlreadyInitialized) {
+          // Any default seed blog absent from Supabase was previously deleted — remove locally and never re-upload
+          const keptBlogs: BlogPost[] = [];
+          for (const localBlog of db.blogs) {
+            const isPresentRemotely =
+              remoteIds.has(localBlog.id) ||
+              remoteIds.has(toSupabasePostUuid(localBlog.id)) ||
+              remoteSlugs.has(localBlog.slug.toLowerCase());
+            if (!isPresentRemotely && SEED_BLOG_IDS.has(localBlog.id)) {
+              addTombstone(db.deletedBlogIds, localBlog.id);
+              addTombstone(db.deletedBlogSlugs, localBlog.slug, true);
+              changed = true;
+              continue;
+            }
+            keptBlogs.push(localBlog);
+          }
+          db.blogs = keptBlogs;
+          if (!db.seedInitialized) {
+            db.seedInitialized = true;
             changed = true;
-            continue;
           }
-          keptBlogs.push(localBlog);
-        }
-        db.blogs = keptBlogs;
-        if (!db.seedInitialized) {
-          db.seedInitialized = true;
-          changed = true;
-        }
-      } else {
-        // Brand-new Supabase project (zero manipal rows and zero remote state):
-        // Self-heal if an earlier buggy run wiped seed blogs locally before Supabase was ever synced.
-        if (
-          db.blogs.length === 0 &&
-          db.deletedBlogIds.every((id) => SEED_BLOG_IDS.has(id))
-        ) {
-          const freshSeed = createInitialSeed();
-          db.blogs = freshSeed.blogs;
-          db.deletedBlogIds = [];
-          db.deletedBlogSlugs = [];
-          db.seedInitialized = false;
-          changed = true;
-        }
-        // Sync initial seed blogs once, and only lock seedInitialized if cloud sync actually succeeded.
-        let allSynced = db.blogs.length > 0;
-        for (const localBlog of db.blogs) {
-          const syncRes = await syncBlogToSupabaseIfPermitted(localBlog);
-          if (!syncRes.synced) {
-            allSynced = false;
-          }
-        }
-        if (allSynced) {
-          db.seedInitialized = true;
-          const stateSync = await syncCmsSystemStateToSupabase(db);
-          if (!stateSync.synced) {
+        } else {
+          // Brand-new Supabase project (zero manipal rows and zero remote state):
+          // Self-heal if an earlier buggy run wiped seed blogs locally before Supabase was ever synced.
+          if (
+            db.blogs.length === 0 &&
+            db.deletedBlogIds.every((id) => SEED_BLOG_IDS.has(id))
+          ) {
+            const freshSeed = createInitialSeed();
+            db.blogs = freshSeed.blogs;
+            db.deletedBlogIds = [];
+            db.deletedBlogSlugs = [];
             db.seedInitialized = false;
+            changed = true;
           }
-          changed = true;
+          // Sync initial seed blogs once, and only lock seedInitialized if cloud sync actually succeeded.
+          let allSynced = db.blogs.length > 0;
+          for (const localBlog of db.blogs) {
+            const syncRes = await syncBlogToSupabaseIfPermitted(localBlog);
+            if (!syncRes.synced) {
+              allSynced = false;
+            }
+          }
+          if (allSynced) {
+            db.seedInitialized = true;
+            const stateSync = await syncCmsSystemStateToSupabase(db);
+            if (!stateSync.synced) {
+              db.seedInitialized = false;
+            }
+            changed = true;
+          }
         }
       }
 
@@ -1471,11 +1756,15 @@ async function hydrateCmsFromSupabase(): Promise<void> {
 
       if (changed) {
         writeDb(db);
-        if (remoteState === null && db.seedInitialized) {
+        if (hasServiceRole && remoteState === null && db.seedInitialized) {
           await syncCmsSystemStateToSupabase(db);
         }
-      } else if (remoteState === null && db.seedInitialized) {
+      } else if (hasServiceRole && remoteState === null && db.seedInitialized) {
         await syncCmsSystemStateToSupabase(db);
+      }
+
+      if (hasServiceRole) {
+        hydrateMediaSentinelsInBackground();
       }
     } catch {
       // Non-blocking startup cloud hydration
@@ -1941,7 +2230,7 @@ async function startServer() {
             .select('id,content')
             .eq('website_id', 'manipal')
             .eq('title', requestedName)
-            .like('id', `${MEDIA_SENTINEL_ID_PREFIX}%`)
+            .like('slug', `${MEDIA_SENTINEL_SLUG_PREFIX}%`)
             .limit(1);
           const rowContent =
             postMediaRows && postMediaRows[0] && typeof postMediaRows[0].content === 'string'
@@ -1952,7 +2241,7 @@ async function startServer() {
             restoreMediaFileToDiskIfSafe(requestedName, parsedAsset.dataUrl);
             asset = parsedAsset;
             if (!db.media.some((item) => item.filename === requestedName)) {
-              db.media.unshift(parsedAsset);
+              db.media.unshift({ ...parsedAsset, dataUrl: undefined });
               writeDb(db);
             }
           }
@@ -1963,12 +2252,12 @@ async function startServer() {
     }
 
     if (!asset?.dataUrl) {
-      next();
+      res.status(404).type('text/plain').send('Image not found');
       return;
     }
     const match = asset.dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
     if (!match) {
-      next();
+      res.status(404).type('text/plain').send('Image not found');
       return;
     }
     const buf = Buffer.from(match[2], 'base64');
@@ -3217,12 +3506,15 @@ async function startServer() {
     }
 
     fs.writeFileSync(destPath, buffer);
+    // Upload permanently to Supabase Storage CDN so images NEVER vanish across restarts or deploys
+    const storageRes = await uploadBufferToSupabaseStorage(finalName, buffer, mimeType);
+    const permanentUrl = storageRes.ok && storageRes.url ? storageRes.url : `/uploads/media/${finalName}`;
     const db = readDb();
     const asset: MediaAsset = {
       id: `media-${crypto.randomUUID().slice(0, 8)}`,
       filename: finalName,
-      url: `/uploads/media/${finalName}`,
-      dataUrl: buffer.byteLength <= 4_500_000 ? parsed.data.dataUrl : undefined,
+      url: permanentUrl,
+      dataUrl: !storageRes.ok && buffer.byteLength <= 4_500_000 ? parsed.data.dataUrl : undefined,
       alt: sanitizePlainText(parsed.data.alt || baseName.replace(/-/g, ' '), 300),
       title: sanitizePlainText(parsed.data.title || baseName.replace(/-/g, ' '), 200),
       mimeType,
@@ -3233,7 +3525,12 @@ async function startServer() {
     db.seedInitialized = true;
     db.media.unshift(asset);
     writeDb(db);
-    const cloudSync = await syncMediaToSupabaseIfPermitted(asset);
+    const cloudSync: CloudSyncResult = storageRes.ok
+      ? { synced: true }
+      : await syncMediaToSupabaseIfPermitted(asset);
+    if (storageRes.ok) {
+      void syncCmsSystemStateToSupabase(db);
+    }
     const { dataUrl: _omit, ...publicAsset } = asset;
     res.status(201).json({ asset: publicAsset, cloudSync });
   }));
@@ -3251,12 +3548,18 @@ async function startServer() {
       if (fullPath.startsWith(UPLOAD_ROOT + path.sep) && fs.existsSync(fullPath)) {
         fs.unlinkSync(fullPath);
       }
+    } else if (/^[a-z0-9._-]+$/i.test(target.filename)) {
+      const fullPath = path.resolve(UPLOAD_ROOT, target.filename);
+      if (fullPath.startsWith(UPLOAD_ROOT + path.sep) && fs.existsSync(fullPath)) {
+        fs.unlinkSync(fullPath);
+      }
     }
     addTombstone(db.deletedMediaIds, target.id);
     db.seedInitialized = true;
     db.media = db.media.filter((m) => m.id !== req.params.id);
     writeDb(db);
     await Promise.all([
+      deleteFromSupabaseStorage(target.filename),
       deleteMediaFromSupabaseIfPermitted(req.params.id),
       syncCmsSystemStateToSupabase(db),
     ]);

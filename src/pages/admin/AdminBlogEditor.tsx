@@ -312,6 +312,11 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
   const handleUploadFeaturedFile = (file: File) => {
     handleUploadImageAsset(file, (asset) => {
       setFeaturedImage(asset.url);
+      setOgImage((prev) =>
+        !prev || prev === featuredImage || prev.startsWith('/src/assets/images/')
+          ? asset.url
+          : prev
+      );
       if (!featuredImageAlt) setFeaturedImageAlt(asset.alt);
       setNotice({ type: 'ok', text: 'Featured image uploaded to Media Library.' });
     });
@@ -499,10 +504,17 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
       onBlogsMutated?.();
       const baseText =
         res.blog.status === 'published'
-          ? `Published live at /blogs/${res.blog.slug}/ and auto-saved.`
-          : `Saved (${res.blog.status.replace('_', ' ')}) and auto-saved.`;
+          ? `Published live at /blogs/${res.blog.slug}/`
+          : `Saved (${res.blog.status.replace('_', ' ')})`;
 
-      setNotice({ type: 'ok', text: baseText });
+      if (res.cloudSync && !res.cloudSync.synced) {
+        setNotice({
+          type: 'warn',
+          text: `${baseText} locally only — permanent cloud save failed (${res.cloudSync.reason || 'check SUPABASE_SERVICE_ROLE_KEY on Render'}).`,
+        });
+      } else {
+        setNotice({ type: 'ok', text: `${baseText} and permanently saved to cloud.` });
+      }
     } catch (err) {
       setNotice({
         type: 'err',
@@ -700,6 +712,11 @@ export function AdminBlogEditor({ blogId, onNavigate, onBlogCreated, onBlogsMuta
                   onClick={() =>
                     setMediaModalCallback(() => (url: string, alt?: string) => {
                       setFeaturedImage(url);
+                      setOgImage((prev) =>
+                        !prev || prev === featuredImage || prev.startsWith('/src/assets/images/')
+                          ? url
+                          : prev
+                      );
                       if (alt && !featuredImageAlt) setFeaturedImageAlt(alt);
                     })
                   }
