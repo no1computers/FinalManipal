@@ -24,7 +24,7 @@ import {
 import type { AdminUserRecord } from './server/store.ts';
 import { isSafeUrlOrPath, sanitizePlainText, sanitizeServerHtml } from './server/sanitize.ts';
 import { isValidSlug, slugify } from './src/utils/seoHelpers.ts';
-import { COURSES } from './src/data/manipalData.ts';
+import { COURSES, FAQS, UNIVERSITIES } from './src/data/manipalData.ts';
 import type { BlogPost, BlogStatus, LeadRecord, MediaAsset } from './src/types/cms.ts';
 
 dotenv.config();
@@ -1777,12 +1777,64 @@ async function hydrateCmsFromSupabase(): Promise<void> {
   return activeCmsHydration;
 }
 
+const CANONICAL_PROD_ORIGIN = 'https://manipaladmission.online';
+const GA_MEASUREMENT_ID = (process.env.GA_MEASUREMENT_ID || process.env.VITE_GA_MEASUREMENT_ID || '').trim();
+const VALID_GA_MEASUREMENT_ID = /^G-[A-Z0-9]{6,16}$/i.test(GA_MEASUREMENT_ID) ? GA_MEASUREMENT_ID : '';
+
+function getRequestHost(req: Request): string {
+  const raw = String(req.headers['x-forwarded-host'] || req.get('host') || `localhost:${PORT}`);
+  return raw.split(',')[0].trim().toLowerCase();
+}
+
 function getBaseOrigin(req: Request): string {
+  const explicitPublicUrl = process.env.PUBLIC_SITE_URL?.trim();
+  if (explicitPublicUrl && /^https?:\/\//i.test(explicitPublicUrl)) {
+    return explicitPublicUrl.replace(/\/+$/, '');
+  }
+
+  const reqHost = getRequestHost(req);
+  const reqHostNoPort = reqHost.replace(/:\d+$/, '');
+  if (reqHostNoPort === 'manipaladmission.online' || reqHostNoPort === 'www.manipaladmission.online') {
+    return CANONICAL_PROD_ORIGIN;
+  }
+  if (IS_PROD && reqHostNoPort.endsWith('.onrender.com')) {
+    return CANONICAL_PROD_ORIGIN;
+  }
+
   const envUrl = process.env.APP_URL?.trim();
-  if (envUrl && envUrl.startsWith('http')) return envUrl.replace(/\/+$/, '');
-  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
-  const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
-  return `${proto}://${host}`.replace(/\/+$/, '');
+  if (envUrl && /^https?:\/\//i.test(envUrl) && !envUrl.toLowerCase().includes('.onrender.com')) {
+    return envUrl.replace(/\/+$/, '');
+  }
+
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return `${proto}://${reqHost}`.replace(/\/+$/, '');
+}
+
+function toIsoDuration(durationText: string): string | undefined {
+  const lower = durationText.toLowerCase();
+  const monthsMatch = lower.match(/(\d+)\s*month/);
+  if (monthsMatch) return `P${monthsMatch[1]}M`;
+  const yearsMatch = lower.match(/(\d+)\s*year/);
+  if (yearsMatch) return `P${yearsMatch[1]}Y`;
+  return undefined;
+}
+
+function normalizeCanonicalUrl(rawUrl: string | undefined, origin: string, fallbackPath: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return `${origin}${fallbackPath}`;
+  if (trimmed.toLowerCase().includes('.onrender.com')) {
+    try {
+      const parsed = new URL(trimmed);
+      return `${origin}${parsed.pathname}${parsed.search}`;
+    } catch {
+      return `${origin}${fallbackPath}`;
+    }
+  }
+  if (trimmed.startsWith('/')) return `${origin}${trimmed}`;
+  return trimmed;
 }
 
 function xmlEscape(str: string): string {
@@ -1802,6 +1854,13 @@ function htmlAttrEscape(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function safeIsoDate(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return fallback;
+  return parsed.toISOString().split('T')[0];
+}
+
 function resolveRouteSeo(req: Request) {
   const origin = getBaseOrigin(req);
   const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
@@ -1809,6 +1868,7 @@ function resolveRouteSeo(req: Request) {
 
   if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
     return {
+      statusCode: 200,
       title: 'Online Manipal CMS — Editorial & Leads Admin',
       description: 'Protected Online Manipal CMS administration dashboard.',
       canonical: `${origin}${cleanPath}`,
@@ -1825,10 +1885,13 @@ function resolveRouteSeo(req: Request) {
     if (course) {
       const numericFee = Number(course.feeInr.replace(/[^\d]/g, '')) || undefined;
       const ogImg = course.image.startsWith('http') ? course.image : `${origin}${course.image}`;
+      const courseUrl = `${origin}/courses/${course.id}`;
+      const isoDuration = toIsoDuration(course.duration);
       return {
+        statusCode: 200,
         title: `${course.shortTag} — ${course.title} (${course.universityId}) | Online Manipal`,
         description: `${course.overview} Duration: ${course.duration}. Fee: ${course.feeInr}. ${course.accreditation}. Apply online now.`,
-        canonical: `${origin}/courses/${course.id}`,
+        canonical: courseUrl,
         robots: 'index,follow',
         ogType: 'website',
         ogImage: ogImg,
@@ -1838,18 +1901,26 @@ function resolveRouteSeo(req: Request) {
             '@type': 'Course',
             name: `${course.shortTag} — ${course.title}`,
             description: course.overview,
+            url: courseUrl,
             provider: {
               '@type': 'EducationalOrganization',
               name: course.universityName,
-              sameAs: origin,
+              sameAs: `${origin}/`,
             },
             educationalCredentialAwarded: course.title,
-            timeRequired: course.duration,
+            ...(isoDuration ? { timeRequired: isoDuration } : {}),
+            hasCourseInstance: {
+              '@type': 'CourseInstance',
+              courseMode: 'Online',
+              courseWorkload: course.duration,
+            },
             offers: {
               '@type': 'Offer',
               category: course.category,
+              url: courseUrl,
+              availability: 'https://schema.org/InStock',
               priceCurrency: 'INR',
-              price: numericFee,
+              ...(numericFee ? { price: numericFee } : {}),
             },
           },
           {
@@ -1862,31 +1933,52 @@ function resolveRouteSeo(req: Request) {
                 '@type': 'ListItem',
                 position: 3,
                 name: `${course.shortTag} (${course.universityId})`,
-                item: `${origin}/courses/${course.id}`,
+                item: courseUrl,
               },
             ],
           },
         ],
       };
     }
+
+    return {
+      statusCode: 404,
+      title: 'Course Not Found — Online Manipal',
+      description: 'The requested Online Manipal program could not be found.',
+      canonical: `${origin}${cleanPath}`,
+      robots: 'noindex,nofollow',
+      ogType: 'website',
+      ogImage: defaultImg,
+      jsonLd: [] as Array<Record<string, unknown>>,
+    };
   }
 
   if (cleanPath === '/blogs') {
+    const blogsUrl = `${origin}/blogs/`;
     return {
+      statusCode: 200,
       title: 'Online Manipal Blogs — Career Guides, Rankings & Degree Insights',
       description:
         'Explore expert guides on UGC-entitled Online MBA, MCA, MSc, BBA, BCA, BCom degrees, NIRF rankings, AI careers, and admission advice from Online Manipal.',
-      canonical: `${origin}/blogs/`,
+      canonical: blogsUrl,
       robots: 'index,follow',
       ogType: 'website',
       ogImage: defaultImg,
       jsonLd: [
         {
           '@context': 'https://schema.org',
+          '@type': 'CollectionPage',
+          name: 'Online Manipal Blogs & Career Guides',
+          description:
+            'Explore expert guides on UGC-entitled Online MBA, MCA, MSc, BBA, BCA, BCom degrees, NIRF rankings, AI careers, and admission advice from Online Manipal.',
+          url: blogsUrl,
+        },
+        {
+          '@context': 'https://schema.org',
           '@type': 'BreadcrumbList',
           itemListElement: [
             { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
-            { '@type': 'ListItem', position: 2, name: 'Blogs', item: `${origin}/blogs/` },
+            { '@type': 'ListItem', position: 2, name: 'Blogs', item: blogsUrl },
           ],
         },
       ],
@@ -1898,16 +1990,26 @@ function resolveRouteSeo(req: Request) {
     const db = readDb();
     const cat = db.categories.find((c) => c.slug.toLowerCase() === catSlug);
     if (cat) {
+      const catUrl = `${origin}/blogs/category/${cat.slug}/`;
+      const catDesc =
+        cat.description ||
+        'Explore expert guides on UGC-entitled Online MBA, MCA, MSc, BBA, BCA, BCom degrees, rankings, and career updates.';
       return {
+        statusCode: 200,
         title: `${cat.name} Blogs — Online Manipal Career & Degree Insights`,
-        description:
-          cat.description ||
-          'Explore expert guides on UGC-entitled Online MBA, MCA, MSc, BBA, BCA, BCom degrees, rankings, and career updates.',
-        canonical: `${origin}/blogs/category/${cat.slug}/`,
+        description: catDesc,
+        canonical: catUrl,
         robots: 'index,follow',
         ogType: 'website',
         ogImage: defaultImg,
         jsonLd: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'CollectionPage',
+            name: `${cat.name} — Online Manipal Blogs`,
+            description: catDesc,
+            url: catUrl,
+          },
           {
             '@context': 'https://schema.org',
             '@type': 'BreadcrumbList',
@@ -1918,13 +2020,24 @@ function resolveRouteSeo(req: Request) {
                 '@type': 'ListItem',
                 position: 3,
                 name: cat.name,
-                item: `${origin}/blogs/category/${cat.slug}/`,
+                item: catUrl,
               },
             ],
           },
         ],
       };
     }
+
+    return {
+      statusCode: 404,
+      title: 'Category Not Found — Online Manipal',
+      description: 'The requested blog category could not be found.',
+      canonical: `${origin}${cleanPath}`,
+      robots: 'noindex,nofollow',
+      ogType: 'website',
+      ogImage: defaultImg,
+      jsonLd: [] as Array<Record<string, unknown>>,
+    };
   }
 
   if (
@@ -1938,61 +2051,160 @@ function resolveRouteSeo(req: Request) {
     promoteDueScheduledBlogs(db);
     const post = db.blogs.find((b) => b.slug.toLowerCase() === blogSlug && b.status === 'published');
     if (post) {
-      const canonical = post.canonicalUrl?.trim() || `${origin}/blogs/${post.slug}/`;
+      const canonical = normalizeCanonicalUrl(post.canonicalUrl, origin, `/blogs/${post.slug}/`);
       const imgRaw = post.ogImage || post.featuredImage;
       const ogImg = imgRaw
         ? imgRaw.startsWith('http')
           ? imgRaw
           : `${origin}${imgRaw.startsWith('/') ? '' : '/'}${imgRaw}`
         : defaultImg;
+      const schemas: Array<Record<string, unknown>> = [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BlogPosting',
+          headline: post.metaTitle || post.title,
+          description: post.metaDescription || post.excerpt,
+          image: ogImg,
+          datePublished: post.publishedAt || post.createdAt,
+          dateModified: post.updatedAt,
+          author: { '@type': 'Person', name: post.authorName },
+          publisher: {
+            '@type': 'Organization',
+            name: 'Online Manipal',
+            url: `${origin}/`,
+            logo: {
+              '@type': 'ImageObject',
+              url: defaultImg,
+            },
+          },
+          mainEntityOfPage: {
+            '@type': 'WebPage',
+            '@id': canonical,
+          },
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+            { '@type': 'ListItem', position: 2, name: 'Blogs', item: `${origin}/blogs/` },
+            {
+              '@type': 'ListItem',
+              position: 3,
+              name: post.categoryName || 'Articles',
+              item: `${origin}/blogs/category/${post.categorySlug || 'career-guidance'}/`,
+            },
+            { '@type': 'ListItem', position: 4, name: post.title, item: canonical },
+          ],
+        },
+      ];
+
+      if (Array.isArray(post.faqs) && post.faqs.length > 0) {
+        schemas.push({
+          '@context': 'https://schema.org',
+          '@type': 'FAQPage',
+          mainEntity: post.faqs.map((f) => ({
+            '@type': 'Question',
+            name: f.question,
+            acceptedAnswer: {
+              '@type': 'Answer',
+              text: f.answer,
+            },
+          })),
+        });
+      }
+
       return {
+        statusCode: 200,
         title: post.metaTitle || post.title,
         description: post.metaDescription || post.excerpt,
         canonical,
         robots: post.robots || 'index,follow',
         ogType: 'article',
         ogImage: ogImg,
-        jsonLd: [
-          {
-            '@context': 'https://schema.org',
-            '@type': 'BlogPosting',
-            headline: post.metaTitle || post.title,
-            description: post.metaDescription || post.excerpt,
-            image: ogImg,
-            datePublished: post.publishedAt || post.createdAt,
-            dateModified: post.updatedAt,
-            author: { '@type': 'Person', name: post.authorName },
-            publisher: { '@type': 'Organization', name: 'Online Manipal' },
-            mainEntityOfPage: canonical,
-          },
-        ],
+        jsonLd: schemas,
       };
     }
+
+    return {
+      statusCode: 404,
+      title: 'Article Not Found — Online Manipal',
+      description: 'The requested article could not be found or is no longer published.',
+      canonical: `${origin}${cleanPath}`,
+      robots: 'noindex,nofollow',
+      ogType: 'website',
+      ogImage: defaultImg,
+      jsonLd: [] as Array<Record<string, unknown>>,
+    };
+  }
+
+  if (cleanPath === '/') {
+    return {
+      statusCode: 200,
+      title: 'Online Manipal — UGC-Entitled Online Degrees & Courses',
+      description:
+        'Explore UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and executive certifications from Manipal universities (MAHE, MUJ, SMU).',
+      canonical: `${origin}/`,
+      robots: 'index,follow',
+      ogType: 'website',
+      ogImage: defaultImg,
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'EducationalOrganization',
+          name: 'Online Manipal',
+          url: `${origin}/`,
+          logo: defaultImg,
+          description:
+            'UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and certifications from MAHE, Manipal University Jaipur (MUJ), and Sikkim Manipal University (SMU).',
+          contactPoint: {
+            '@type': 'ContactPoint',
+            telephone: '+91-6388603391',
+            contactType: 'admissions',
+            areaServed: 'IN',
+            availableLanguage: ['English', 'Hindi'],
+          },
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebSite',
+          name: 'Online Manipal',
+          url: `${origin}/`,
+          potentialAction: {
+            '@type': 'SearchAction',
+            target: `${origin}/blogs/?search={search_term_string}`,
+            'query-input': 'required name=search_term_string',
+          },
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'FAQPage',
+          mainEntity: FAQS.slice(0, 6).map((f) => ({
+            '@type': 'Question',
+            name: f.question,
+            acceptedAnswer: {
+              '@type': 'Answer',
+              text: f.answer,
+            },
+          })),
+        },
+      ],
+    };
   }
 
   return {
-    title: 'Online Manipal — UGC-Entitled Online Degrees & Courses',
-    description:
-      'Explore UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and executive certifications from Manipal universities (MAHE, MUJ, SMU).',
-    canonical: cleanPath === '/' ? `${origin}/` : `${origin}${cleanPath}`,
-    robots: cleanPath === '/' ? 'index,follow' : 'noindex,nofollow',
+    statusCode: 404,
+    title: 'Page Not Found — Online Manipal',
+    description: 'The requested Online Manipal page could not be found.',
+    canonical: `${origin}${cleanPath}`,
+    robots: 'noindex,nofollow',
     ogType: 'website',
     ogImage: defaultImg,
-    jsonLd: [
-      {
-        '@context': 'https://schema.org',
-        '@type': 'EducationalOrganization',
-        name: 'Online Manipal',
-        url: `${origin}/`,
-        logo: defaultImg,
-        description:
-          'UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and certifications from MAHE, Manipal University Jaipur (MUJ), and Sikkim Manipal University (SMU).',
-      },
-    ],
+    jsonLd: [] as Array<Record<string, unknown>>,
   };
 }
 
-function injectRouteSeoHtml(html: string, req: Request): string {
+function injectRouteSeoHtml(html: string, req: Request): { html: string; statusCode: number } {
   const seo = resolveRouteSeo(req);
   const escTitle = htmlAttrEscape(seo.title);
   const escDesc = htmlAttrEscape(seo.description);
@@ -2029,8 +2241,21 @@ function injectRouteSeoHtml(html: string, req: Request): string {
       /<script\s+type="application\/ld\+json"\s+data-cms-jsonld="true">[\s\S]*?<\/script>/i,
       jsonLdScripts
     );
+  } else {
+    out = out.replace(
+      /<script\s+type="application\/ld\+json"\s+data-cms-jsonld="true">[\s\S]*?<\/script>/i,
+      ''
+    );
   }
-  return out;
+
+  if (VALID_GA_MEASUREMENT_ID && !out.includes('googletagmanager.com/gtag/js')) {
+    const gaId = htmlAttrEscape(VALID_GA_MEASUREMENT_ID);
+    const gaSnippet = `<script async src="https://www.googletagmanager.com/gtag/js?id=${gaId}"></script>
+    <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${gaId}',{anonymize_ip:true});</script>`;
+    out = out.replace('</head>', `    ${gaSnippet}\n  </head>`);
+  }
+
+  return { html: out, statusCode: seo.statusCode };
 }
 
 // Compression handled via standard `compression` middleware (handles backpressure & drain cleanly)
@@ -2133,18 +2358,33 @@ async function startServer() {
   app.use(compression({ threshold: 1024 }));
   app.use(express.json({ limit: '8mb' }));
 
-  // Production HTTPS redirect behind reverse proxy (excludes localhost & health probe)
+  // Production HTTPS + www -> apex redirect behind reverse proxy (excludes localhost & health probe)
   app.use((req, res, next) => {
-    if (IS_PROD && req.path !== '/api/health' && req.path !== '/api/health/db') {
+    if (req.path !== '/api/health' && req.path !== '/api/health/db') {
       const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-      const host = ((req.headers['x-forwarded-host'] as string) || req.get('host') || '').toLowerCase();
-      const isLocal = host.startsWith('localhost') || host.startsWith('127.0.0.1');
-      if (!isLocal && forwardedProto === 'http' && host) {
+      const host = getRequestHost(req);
+      const hostNoPort = host.replace(/:\d+$/, '');
+      const isLocal = hostNoPort === 'localhost' || hostNoPort === '127.0.0.1';
+      if (!isLocal && IS_PROD && hostNoPort === 'www.manipaladmission.online') {
+        res.redirect(301, `${CANONICAL_PROD_ORIGIN}${req.originalUrl}`);
+        return;
+      }
+      if (!isLocal && IS_PROD && forwardedProto === 'http' && host) {
         res.redirect(301, `https://${host}${req.originalUrl}`);
         return;
       }
     }
     next();
+  });
+
+  // 301 Redirect legacy /blog/:slug -> /blogs/:slug/ to eliminate duplicate URLs
+  app.get('/blog/:slug', (req, res) => {
+    const slug = encodeURIComponent(String(req.params.slug || '').trim().toLowerCase());
+    if (!slug) {
+      res.redirect(301, '/blogs/');
+      return;
+    }
+    res.redirect(301, `/blogs/${slug}/`);
   });
 
   // Security & Caching headers (keeps iframe compatibility intact; omits X-Frame-Options)
@@ -2160,9 +2400,15 @@ async function startServer() {
       if (isHttps) {
         res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
       }
+      const gaScriptSrc = VALID_GA_MEASUREMENT_ID
+        ? " 'unsafe-inline' https://www.googletagmanager.com"
+        : '';
+      const gaConnectSrc = VALID_GA_MEASUREMENT_ID
+        ? ' https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com'
+        : '';
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://manipaladmission.online; object-src 'none'; base-uri 'self'; form-action 'self'"
+        `default-src 'self'; script-src 'self'${gaScriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://manipaladmission.online${gaConnectSrc}; object-src 'none'; base-uri 'self'; form-action 'self'`
       );
     }
 
@@ -2335,6 +2581,7 @@ async function startServer() {
       source_blog_title: z.string().trim().max(240).nullable().optional(),
       source_blog_slug: z.string().trim().max(160).nullable().optional(),
       form_name: z.string().trim().max(120).optional(),
+      company_website: z.string().trim().max(200).optional(),
     });
 
     const parsed = schema.safeParse(req.body);
@@ -2344,6 +2591,12 @@ async function startServer() {
     }
 
     const d = parsed.data;
+    // Silent honeypot drop for automated spam bots
+    if (d.company_website && d.company_website.length > 0) {
+      const botRef = d.ref_id || `OMU-${Date.now().toString().slice(-6)}`;
+      res.status(201).json({ ok: true, refId: botRef, usedFallbackColumns: false });
+      return;
+    }
     const phoneDigits = d.phone.replace(/\D/g, '');
     if (phoneDigits.length < 10) {
       res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
@@ -2738,16 +2991,17 @@ async function startServer() {
         !isInternalSystemPostRow(b.id, b.slug)
     );
 
+    const todayIso = new Date().toISOString().split('T')[0];
     const urls: Array<{ loc: string; lastmod: string; priority: string; changefreq: string }> = [
       {
         loc: `${origin}/`,
-        lastmod: new Date().toISOString().split('T')[0],
+        lastmod: todayIso,
         priority: '1.0',
         changefreq: 'weekly',
       },
       {
         loc: `${origin}/blogs/`,
-        lastmod: new Date().toISOString().split('T')[0],
+        lastmod: todayIso,
         priority: '0.9',
         changefreq: 'daily',
       },
@@ -2758,7 +3012,7 @@ async function startServer() {
       if (usedCategories.has(cat.slug)) {
         urls.push({
           loc: `${origin}/blogs/category/${cat.slug}/`,
-          lastmod: new Date().toISOString().split('T')[0],
+          lastmod: todayIso,
           priority: '0.7',
           changefreq: 'weekly',
         });
@@ -2768,14 +3022,14 @@ async function startServer() {
     for (const course of COURSES) {
       urls.push({
         loc: `${origin}/courses/${course.id}`,
-        lastmod: new Date().toISOString().split('T')[0],
+        lastmod: todayIso,
         priority: '0.85',
         changefreq: 'weekly',
       });
     }
 
     for (const blog of published) {
-      const lm = (blog.updatedAt || blog.publishedAt || blog.createdAt).split('T')[0];
+      const lm = safeIsoDate(blog.updatedAt || blog.publishedAt || blog.createdAt, todayIso);
       urls.push({
         loc: `${origin}/blogs/${blog.slug}/`,
         lastmod: lm,
@@ -2803,6 +3057,8 @@ async function startServer() {
       'Allow: /',
       'Allow: /courses/',
       'Allow: /blogs/',
+      'Allow: /llms.txt',
+      'Allow: /llms-full.txt',
       'Disallow: /admin/',
       'Disallow: /api/',
       '',
@@ -2812,6 +3068,100 @@ async function startServer() {
     res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
     res.send(txt);
   });
+
+  app.get('/llms.txt', asyncHandler(async (req, res) => {
+    await awaitInitialHydration(3000);
+    const db = readDb();
+    promoteDueScheduledBlogs(db);
+    const origin = getBaseOrigin(req);
+    const published = db.blogs.filter(
+      (b) =>
+        b.status === 'published' &&
+        b.robots !== 'noindex,nofollow' &&
+        !isInternalSystemPostRow(b.id, b.slug)
+    );
+
+    const lines: string[] = [
+      '# Online Manipal Admissions Portal',
+      '',
+      '> Official admissions guidance and program directory for UGC-entitled online degrees and executive certifications offered by Manipal Academy of Higher Education (MAHE), Manipal University Jaipur (MUJ), and Sikkim Manipal University (SMU).',
+      '',
+      '## Key Pages',
+      `- [Home](${origin}/): Overview of Online Manipal degrees, accreditations, rankings, placements, and admission enquiry.`,
+      `- [Blogs & Career Guides](${origin}/blogs/): Expert articles on UGC-DEB validity, NIRF rankings, AI careers, and online degree comparisons.`,
+      `- [Sitemap](${origin}/sitemap.xml): Full XML sitemap of public pages.`,
+      `- [Full Context](${origin}/llms-full.txt): Detailed catalog of online courses and published guides.`,
+      '',
+      '## Partner Universities',
+      ...UNIVERSITIES.map((u) => `- **${u.name} (${u.id})** — ${u.location}: ${u.credential}. ${u.rankNote}.`),
+      '',
+      '## Online Courses',
+      ...COURSES.map(
+        (c) =>
+          `- [${c.shortTag} — ${c.title} (${c.universityId})](${origin}/courses/${c.id}): ${c.duration}, ${c.feeInr}. ${c.accreditation}.`
+      ),
+      '',
+      '## Published Guides & Articles',
+      ...published.map(
+        (b) => `- [${b.title}](${origin}/blogs/${b.slug}/): ${(b.metaDescription || b.excerpt || '').replace(/\s+/g, ' ').trim()}`
+      ),
+      '',
+      '## Contact & Admissions',
+      '- Admissions Phone / WhatsApp: +91 63886 03391',
+      `- Website: ${origin}/`,
+    ];
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.send(lines.join('\n') + '\n');
+  }));
+
+  app.get('/llms-full.txt', asyncHandler(async (req, res) => {
+    await awaitInitialHydration(3000);
+    const db = readDb();
+    promoteDueScheduledBlogs(db);
+    const origin = getBaseOrigin(req);
+    const published = db.blogs.filter(
+      (b) =>
+        b.status === 'published' &&
+        b.robots !== 'noindex,nofollow' &&
+        !isInternalSystemPostRow(b.id, b.slug)
+    );
+
+    const lines: string[] = [
+      '# Online Manipal Admissions Portal — Full Reference',
+      '',
+      'UGC-entitled online degrees and executive certifications from MAHE, Manipal University Jaipur (MUJ), and Sikkim Manipal University (SMU).',
+      '',
+      '## Frequently Asked Questions',
+      ...FAQS.flatMap((f) => [`### ${f.question}`, f.answer, '']),
+      '## Complete Course Directory',
+      ...COURSES.flatMap((c) => [
+        `### ${c.shortTag} — ${c.title} (${c.universityId})`,
+        `- URL: ${origin}/courses/${c.id}`,
+        `- University: ${c.universityName}`,
+        `- Category: ${c.category}`,
+        `- Duration: ${c.duration}`,
+        `- Fee: ${c.feeInr} (${c.emiFrom})`,
+        `- Accreditation: ${c.accreditation}`,
+        `- Eligibility: ${c.eligibility}`,
+        `- Overview: ${c.overview}`,
+        '',
+      ]),
+      '## Published Articles',
+      ...published.flatMap((b) => [
+        `### ${b.title}`,
+        `- URL: ${origin}/blogs/${b.slug}/`,
+        `- Category: ${b.categoryName}`,
+        `- Summary: ${(b.metaDescription || b.excerpt || '').replace(/\s+/g, ' ').trim()}`,
+        '',
+      ]),
+    ];
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.send(lines.join('\n') + '\n');
+  }));
 
   // --------------------------------------------------------------------------
   // PROTECTED ADMIN CMS ROUTES (/api/admin/*)
@@ -3830,8 +4180,8 @@ async function startServer() {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const rawHtml = fs.readFileSync(indexPath, 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-        const seoHtml = injectRouteSeoHtml(transformed, req);
-        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
+        const { html: seoHtml, statusCode } = injectRouteSeoHtml(transformed, req);
+        res.status(statusCode).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
         next(err);
@@ -3865,8 +4215,8 @@ async function startServer() {
       if (req.path.startsWith('/blogs/')) {
         await awaitInitialHydration(1000);
       }
-      const seoHtml = injectRouteSeoHtml(cachedDistIndexHtml, req);
-      res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
+      const { html: seoHtml, statusCode } = injectRouteSeoHtml(cachedDistIndexHtml, req);
+      res.status(statusCode).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
     }));
   }
 

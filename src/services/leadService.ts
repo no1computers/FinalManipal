@@ -15,6 +15,7 @@ export interface SubmitLeadInput {
   sourceBlogTitle?: string;
   sourceBlogSlug?: string;
   formName?: string;
+  companyWebsite?: string;
 }
 
 export interface SubmitLeadResult {
@@ -142,7 +143,10 @@ export async function submitAdmissionLead(input: SubmitLeadInput): Promise<Submi
     const proxyRes = await fetch('/api/leads', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fullPayload),
+      body: JSON.stringify({
+        ...fullPayload,
+        ...(input.companyWebsite ? { company_website: input.companyWebsite } : {}),
+      }),
     });
     const proxyData = (await proxyRes.json().catch(() => ({}))) as {
       ok?: boolean;

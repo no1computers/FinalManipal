@@ -330,8 +330,11 @@ export default function App() {
 
   // Route-scoped SEO metadata (BlogsPage & BlogPostPage manage their own SEO when mounted)
   const homeSeo = useMemo(() => {
-    const siteOrigin =
+    const rawOrigin =
       typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
+    const siteOrigin = rawOrigin.toLowerCase().includes('.onrender.com')
+      ? 'https://manipaladmission.online'
+      : rawOrigin;
     return {
       title: 'Online Manipal — UGC-Entitled Online Degrees & Courses',
       description:
@@ -349,6 +352,24 @@ export default function App() {
           logo: `${siteOrigin}/assets/aistudio/image_b7777927.png`,
           description:
             'UGC-entitled online MBA, MCA, MSc, MCom, BBA, BCA, BA, BCom degrees and certifications from MAHE, Manipal University Jaipur (MUJ), and Sikkim Manipal University (SMU).',
+          contactPoint: {
+            '@type': 'ContactPoint',
+            telephone: '+91-6388603391',
+            contactType: 'admissions',
+            areaServed: 'IN',
+            availableLanguage: ['English', 'Hindi'],
+          },
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebSite',
+          name: 'Online Manipal',
+          url: `${siteOrigin}/`,
+          potentialAction: {
+            '@type': 'SearchAction',
+            target: `${siteOrigin}/blogs/?search={search_term_string}`,
+            'query-input': 'required name=search_term_string',
+          },
         },
         {
           '@context': 'https://schema.org',

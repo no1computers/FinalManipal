@@ -80,7 +80,10 @@ export function BlogPostPage({
   }, [blog]);
 
   const seoConfig = useMemo(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
+    const rawOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
+    const origin = rawOrigin.toLowerCase().includes('.onrender.com')
+      ? 'https://manipaladmission.online'
+      : rawOrigin;
     if (!blog) {
       return {
         title: previewId ? 'Article Preview — Online Manipal CMS' : 'Article — Online Manipal',
@@ -89,7 +92,20 @@ export function BlogPostPage({
       };
     }
 
-    const articleUrl = blog.canonicalUrl?.trim() || `${origin}/blogs/${blog.slug}/`;
+    const rawCanon = blog.canonicalUrl?.trim() || '';
+    let articleUrl = `${origin}/blogs/${blog.slug}/`;
+    if (rawCanon) {
+      if (rawCanon.toLowerCase().includes('.onrender.com')) {
+        try {
+          const parsed = new URL(rawCanon);
+          articleUrl = `${origin}${parsed.pathname}${parsed.search}`;
+        } catch {
+          articleUrl = `${origin}/blogs/${blog.slug}/`;
+        }
+      } else {
+        articleUrl = rawCanon;
+      }
+    }
     const isUnpublished = blog.status !== 'published' || Boolean(previewId);
 
     const schemas: Array<Record<string, unknown>> = [
@@ -112,8 +128,16 @@ export function BlogPostPage({
         publisher: {
           '@type': 'Organization',
           name: 'Online Manipal',
+          url: `${origin}/`,
+          logo: {
+            '@type': 'ImageObject',
+            url: `${origin}/assets/aistudio/image_b7777927.png`,
+          },
         },
-        mainEntityOfPage: articleUrl,
+        mainEntityOfPage: {
+          '@type': 'WebPage',
+          '@id': articleUrl,
+        },
       },
       {
         '@context': 'https://schema.org',

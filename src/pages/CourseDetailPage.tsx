@@ -83,8 +83,11 @@ export function CourseDetailPage({
     setActiveSemIdx(0);
   }, [courseId]);
 
-  const origin =
+  const rawOrigin =
     typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
+  const origin = rawOrigin.toLowerCase().includes('.onrender.com')
+    ? 'https://manipaladmission.online'
+    : rawOrigin;
 
   const seoConfig = useMemo(() => {
     if (!course) {
@@ -95,10 +98,20 @@ export function CourseDetailPage({
         ogType: 'website' as const,
       };
     }
+    const courseUrl = `${origin}/courses/${course.id}`;
+    const lowerDur = course.duration.toLowerCase();
+    const monthsMatch = lowerDur.match(/(\d+)\s*month/);
+    const yearsMatch = lowerDur.match(/(\d+)\s*year/);
+    const isoDuration = monthsMatch
+      ? `P${monthsMatch[1]}M`
+      : yearsMatch
+        ? `P${yearsMatch[1]}Y`
+        : undefined;
+    const numericFee = parseFeeNumeric(course.feeInr) ?? undefined;
     return {
       title: `${course.shortTag} — ${course.title} (${course.universityId}) | Online Manipal`,
       description: `${course.overview} Duration: ${course.duration}. Fee: ${course.feeInr}. ${course.accreditation}. Apply online now.`,
-      canonical: `${origin}/courses/${course.id}`,
+      canonical: courseUrl,
       robots: 'index,follow',
       ogImage: course.image,
       ogType: 'website' as const,
@@ -108,18 +121,26 @@ export function CourseDetailPage({
           '@type': 'Course',
           name: `${course.shortTag} — ${course.title}`,
           description: course.overview,
+          url: courseUrl,
           provider: {
             '@type': 'EducationalOrganization',
             name: course.universityName,
-            sameAs: origin,
+            sameAs: `${origin}/`,
           },
           educationalCredentialAwarded: course.title,
-          timeRequired: course.duration,
+          ...(isoDuration ? { timeRequired: isoDuration } : {}),
+          hasCourseInstance: {
+            '@type': 'CourseInstance',
+            courseMode: 'Online',
+            courseWorkload: course.duration,
+          },
           offers: {
             '@type': 'Offer',
             category: course.category,
+            url: courseUrl,
+            availability: 'https://schema.org/InStock',
             priceCurrency: 'INR',
-            price: parseFeeNumeric(course.feeInr) ?? undefined,
+            ...(numericFee ? { price: numericFee } : {}),
           },
         },
         {
@@ -132,7 +153,7 @@ export function CourseDetailPage({
               '@type': 'ListItem',
               position: 3,
               name: `${course.shortTag} (${course.universityId})`,
-              item: `${origin}/courses/${course.id}`,
+              item: courseUrl,
             },
           ],
         },

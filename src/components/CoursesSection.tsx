@@ -246,16 +246,17 @@ export function CoursesSection({
 
                     {/* View Details & Apply Now Action Row */}
                     <div className="mt-3.5 grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
+                      <a
+                        href={`/courses/${course.id}`}
                         onClick={(e) => {
+                          e.preventDefault();
                           e.stopPropagation();
                           onSelectCourse(course);
                         }}
-                        className="py-2 px-2.5 rounded-xl border border-neutral-300 bg-white hover:bg-neutral-50 text-[#141414] font-semibold text-[12.5px] text-center transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[#FF661A]"
+                        className="py-2 px-2.5 rounded-xl border border-neutral-300 bg-white hover:bg-neutral-50 text-[#141414] font-semibold text-[12.5px] text-center transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[#FF661A] flex items-center justify-center"
                       >
                         View Details
-                      </button>
+                      </a>
 
                       <button
                         type="button"

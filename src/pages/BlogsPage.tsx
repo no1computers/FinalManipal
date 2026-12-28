@@ -74,7 +74,10 @@ export function BlogsPage({
     const description =
       activeCategoryObj?.description ||
       'Explore expert guides on UGC-entitled Online MBA, MCA, MSc, BBA, BCA, BCom degrees, NIRF rankings, AI careers, and admission advice from Online Manipal.';
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
+    const rawOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://manipaladmission.online';
+    const origin = rawOrigin.toLowerCase().includes('.onrender.com')
+      ? 'https://manipaladmission.online'
+      : rawOrigin;
     const canonical =
       activeCategoryObj
         ? `${origin}/blogs/category/${activeCategoryObj.slug}/`
@@ -87,6 +90,13 @@ export function BlogsPage({
       robots: 'index,follow',
       ogType: 'website' as const,
       jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'CollectionPage',
+          name: activeCategoryObj ? `${activeCategoryObj.name} — Online Manipal Blogs` : 'Online Manipal Blogs & Career Guides',
+          description,
+          url: canonical,
+        },
         {
           '@context': 'https://schema.org',
           '@type': 'BreadcrumbList',

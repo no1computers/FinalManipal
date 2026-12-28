@@ -71,6 +71,7 @@ export function GlobalAdmissionForm({
   const [submitting, setSubmitting] = useState(false);
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
   const [submittedCourseLabel, setSubmittedCourseLabel] = useState('');
+  const [companyWebsite, setCompanyWebsite] = useState('');
 
   const distinctCourseGroups = Array.from(
     new Map(
@@ -206,6 +207,7 @@ export function GlobalAdmissionForm({
       sourceBlogTitle,
       sourceBlogSlug,
       formName,
+      companyWebsite,
     });
 
     setSubmitting(false);
@@ -417,6 +419,16 @@ export function GlobalAdmissionForm({
           aria-hidden="true"
           className="absolute -top-14 -right-14 w-48 h-48 rounded-full bg-[#35203B]/60 pointer-events-none"
         />
+        <input
+          type="text"
+          name="company_website"
+          value={companyWebsite}
+          onChange={(e) => setCompanyWebsite(e.target.value)}
+          tabIndex={-1}
+          autoComplete="off"
+          aria-hidden="true"
+          className="sr-only"
+        />
         <div className="relative z-10 text-center max-w-xl mx-auto mb-6">
           <h3 className="font-sans text-2xl sm:text-[26px] font-bold text-white tracking-tight">
             {resolvedHeading}
@@ -522,6 +534,16 @@ export function GlobalAdmissionForm({
         noValidate
         className="mt-6 bg-white/95 border border-neutral-200/90 rounded-2xl p-5 sm:p-6 max-w-xl shadow-sm space-y-3"
       >
+        <input
+          type="text"
+          name="company_website"
+          value={companyWebsite}
+          onChange={(e) => setCompanyWebsite(e.target.value)}
+          tabIndex={-1}
+          autoComplete="off"
+          aria-hidden="true"
+          className="sr-only"
+        />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label htmlFor="counsellor-name" className="sr-only">
@@ -631,6 +653,16 @@ export function GlobalAdmissionForm({
         noValidate
         className="bg-white border border-neutral-200/90 rounded-[22px] p-6 sm:p-7 shadow-[0_12px_36px_rgba(15,23,42,0.08)] space-y-4"
       >
+        <input
+          type="text"
+          name="company_website"
+          value={companyWebsite}
+          onChange={(e) => setCompanyWebsite(e.target.value)}
+          tabIndex={-1}
+          autoComplete="off"
+          aria-hidden="true"
+          className="sr-only"
+        />
         <div>
           <h2 className="font-serif font-semibold text-xl sm:text-2xl text-[#141414] leading-snug">
             {resolvedHeading}
@@ -772,6 +804,16 @@ export function GlobalAdmissionForm({
   // Shared Modal & Inline-Blog Form Layout (matches official Online Manipal Application Form)
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-5">
+      <input
+        type="text"
+        name="company_website"
+        value={companyWebsite}
+        onChange={(e) => setCompanyWebsite(e.target.value)}
+        tabIndex={-1}
+        autoComplete="off"
+        aria-hidden="true"
+        className="sr-only"
+      />
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div>
           <label htmlFor={`${formName}-name`} className="block text-[14px] font-medium text-[#222222] mb-1.5">
